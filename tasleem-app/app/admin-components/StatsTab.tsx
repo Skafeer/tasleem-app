@@ -1,611 +1,600 @@
+import { ReactNode, useMemo, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, ActivityIndicator,
-  Dimensions, RefreshControl, TouchableOpacity,
+  View, Text, StyleSheet, ScrollView, ActivityIndicator, RefreshControl,
+  TouchableOpacity, Image, I18nManager, useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import api from '../../src/lib/api';
 
-const PRIMARY = '#0c6679';
-const SUCCESS = '#10b981';
-const DANGER = '#ef4444';
-const WARNING = '#f59e0b';
-const INFO = '#3b82f6';
-const SECONDARY = '#f5a006';
-const PURPLE = '#8b5cf6';
-const BG = '#f2f6f9';
+/* ══════════════════════════════════════════════════════════════════
+   الإحصائيات — مبنية على  GET /api/admin/stats/dashboard?range=
+   كل النسب تُحسب هنا من الأرقام الأساسية (مبالغ + أعداد) لتكون
+   متسقة مع بعضها، وكل قسمة محمية من الصفر.
+   ══════════════════════════════════════════════════════════════════ */
 
-const { width } = Dimensions.get('window');
-const BAR_W = width - 96;
+type Range = 'day' | 'week' | 'month' | 'year';
 
-const fmt = (n: number) => Math.round(n).toLocaleString('ar-IQ');
-const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
-const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-const MERCHANT_COLORS = [PRIMARY, SECONDARY, PURPLE, SUCCESS, INFO];
+interface DeadItem { id: number; name: string; stock: number; price: number; image: string | null }
+interface Dashboard {
+  financials: { gmv: number; shipping: number; profit: number; aov: number };
+  operations: { total: number; delivered: number; lost: number };
+  growth: { gmv: number; profit: number };
+  deadStock: DeadItem[];
+}
 
-// ── مكونات مساعدة محسنة ──
-function SectionTitle({ icon, title, color = PRIMARY }: { icon: any; title: string; color?: string }) {
+// ── التصميم ──
+const C = {
+  bg: '#f4f7fa', card: '#ffffff', border: '#e6ebf1', track: '#eef2f6',
+  text: '#0f172a', sub: '#475569', muted: '#94a3b8',
+  primary: '#0c6679', success: '#10b981', danger: '#ef4444', warning: '#f59e0b',
+  info: '#3b82f6', purple: '#8b5cf6', amber: '#f5a006',
+};
+const MAX_W = 1100;
+const PAD = 14;
+const GAP = 12;
+const tint = (c: string, a = '1A') => c + a;
+
+// الواجهة عربية: نحدد اتجاه الصفوف بحسب إعداد RTL في التطبيق
+const ROW: 'row' | 'row-reverse' = I18nManager.isRTL ? 'row' : 'row-reverse';
+const START: 'flex-start' | 'flex-end' = I18nManager.isRTL ? 'flex-start' : 'flex-end';
+
+const RANGES: { key: Range; short: string; long: string }[] = [
+  { key: 'day', short: '24 ساعة', long: 'آخر 24 ساعة' },
+  { key: 'week', short: '7 أيام', long: 'آخر 7 أيام' },
+  { key: 'month', short: '30 يوماً', long: 'آخر 30 يوماً' },
+  { key: 'year', short: 'سنة', long: 'آخر 365 يوماً' },
+];
+
+// ── أدوات الأرقام ──
+const LRM = '\u200E';
+const IQD = 'د.ع';
+const n = (v: any) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+const group = (v: number) => String(Math.abs(Math.round(v))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const num = (v: number) => (Math.round(v) < 0 ? '-' : '') + group(v);
+const money = (v: number) => LRM + num(v);
+const minus = (v: number) => LRM + '−' + group(v);
+const ratio = (a: number, b: number) => (b > 0 ? (a / b) * 100 : null);
+const pct = (v: number | null, signed = false) => {
+  if (v === null || !Number.isFinite(v)) return '—';
+  if (Math.abs(v) > 999) return LRM + (v > 0 ? '+' : '-') + '999%+';
+  const r = Math.round(v * 10) / 10;
+  return LRM + (signed && r > 0 ? '+' : '') + (r === 0 ? 0 : r).toFixed(1) + '%';
+};
+const clock = (ts: number) => {
+  const d = new Date(ts);
+  const h = d.getHours();
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h >= 12 ? 'م' : 'ص'}`;
+};
+
+// ── تطبيع استجابة السيرفر (أي حقل ناقص أو غير رقمي يصبح 0) ──
+function normalize(raw: any): Dashboard {
+  const f = raw?.financials ?? {}, o = raw?.operations ?? {}, g = raw?.growth ?? {};
+  return {
+    financials: { gmv: n(f.gmv), shipping: n(f.shipping), profit: n(f.profit), aov: n(f.aov) },
+    operations: { total: n(o.totalOrders), delivered: n(o.deliveredOrders), lost: n(o.lostOrders) },
+    growth: { gmv: n(g.gmvGrowth), profit: n(g.profitGrowth) },
+    deadStock: (Array.isArray(raw?.deadStock) ? raw.deadStock : []).map((p: any) => ({
+      id: n(p.id), name: String(p.name ?? ''), stock: n(p.stock), price: n(p.price),
+      image: p.image_url ? String(p.image_url) : null,
+    })),
+  };
+}
+
+// ── المقاييس المشتقة ──
+function derive(d: Dashboard) {
+  const { gmv, shipping, profit, aov } = d.financials;
+  const { total, delivered, lost } = d.operations;
+  const goods = Math.max(0, gmv - shipping);          // مبيعات المنتجات (بدون التوصيل)
+  const active = Math.max(0, total - delivered - lost); // معالجة + شحن + مؤجل
+  return {
+    gmv, shipping, profit, aov, goods, total, delivered, lost, active,
+    rest: Math.max(0, goods - profit),                 // تكلفة البضاعة وحصة التجار
+    marginGoods: ratio(profit, goods),
+    marginGmv: ratio(profit, gmv),
+    fulfilment: ratio(delivered, total),               // مسلّم ÷ كل الطلبات
+    successClosed: ratio(delivered, delivered + lost), // مسلّم ÷ الطلبات المنتهية
+    lossRate: ratio(lost, total),                      // (ملغي + مرتجع) ÷ كل الطلبات
+    profitPerOrder: delivered > 0 ? profit / delivered : null,
+  };
+}
+type Metrics = ReturnType<typeof derive>;
+
+// ── مكونات صغيرة ──
+function Card({ icon, color, title, hint, width, children }: {
+  icon: any; color: string; title: string; hint?: string; width: number; children: ReactNode;
+}) {
   return (
-    <View style={[s.sectionHeader, { borderRightColor: color }]}>
-      <Ionicons name={icon} size={16} color={color} />
-      <Text style={[s.sectionTitle, { color }]}>{title}</Text>
+    <View style={[s.card, { width }]}>
+      <View style={s.cardHead}>
+        <View style={[s.cardIcon, { backgroundColor: tint(color) }]}>
+          <Ionicons name={icon} size={16} color={color} />
+        </View>
+        <View style={s.flex1}>
+          <Text style={s.cardTitle}>{title}</Text>
+          {hint ? <Text style={s.cardHint}>{hint}</Text> : null}
+        </View>
+      </View>
+      {children}
     </View>
   );
 }
 
-function KpiCard({ icon, color, bg, label, value, sub }: any) {
+function Kpi({ icon, color, label, value, unit, sub, width }: {
+  icon: any; color: string; label: string; value: string; unit?: string; sub?: string; width: number;
+}) {
   return (
-    <View style={[s.kpiCard, { borderTopColor: color }]}>
-      <View style={[s.kpiIcon, { backgroundColor: bg }]}>
-        <Ionicons name={icon} size={20} color={color} />
+    <View style={[s.kpi, { width }]}>
+      <View style={[s.kpiIcon, { backgroundColor: tint(color) }]}>
+        <Ionicons name={icon} size={18} color={color} />
       </View>
-      <Text style={[s.kpiVal, { color }]}>{value}</Text>
-      <Text style={s.kpiLabel}>{label}</Text>
-      {sub && <Text style={s.kpiSub}>{sub}</Text>}
+      <Text style={s.kpiLabel} numberOfLines={1}>{label}</Text>
+      <Text style={s.kpiValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
+        {value}{unit ? <Text style={s.kpiUnit}> {unit}</Text> : null}
+      </Text>
+      {sub ? <Text style={s.kpiSub} numberOfLines={1}>{sub}</Text> : null}
     </View>
   );
 }
 
-function BarRow({ label, count, max, color, sub }: any) {
-  const barWidth = count > 0 ? Math.max((count / max) * BAR_W, 6) : 0;
+function WaterfallRow({ label, text, start, width, color }: {
+  label: string; text: string; start: number; width: number; color: string;
+}) {
+  const w = width > 0 ? Math.max(width, 1.5) : 0;
   return (
-    <View style={s.barRow}>
-      <Text style={s.barLabel}>{label}</Text>
-      <View style={s.barTrack}>
-        <View style={[s.barFill, { width: barWidth, backgroundColor: color }]} />
+    <View style={s.wfRow}>
+      <View style={s.wfHead}>
+        <Text style={s.wfLabel} numberOfLines={1}>{label}</Text>
+        <Text style={[s.wfVal, { color }]}>{text} <Text style={s.wfUnit}>{IQD}</Text></Text>
       </View>
-      <View style={s.barMeta}>
-        <Text style={s.barCount}>{count}</Text>
-        {sub && <Text style={s.barSub}>{sub}</Text>}
+      <View style={s.wfTrack}>
+        <View style={{ flex: start }} />
+        <View style={{ flex: w, backgroundColor: color, borderRadius: 6 }} />
+        <View style={{ flex: Math.max(0, 100 - start - w) }} />
       </View>
     </View>
   );
 }
 
+function Stat({ label, value, color }: { label: string; value: string; color: string }) {
+  return (
+    <View style={s.stat}>
+      <Text style={[s.statVal, { color }]}>{value}</Text>
+      <Text style={s.statLabel} numberOfLines={2}>{label}</Text>
+    </View>
+  );
+}
+
+function GrowthBlock({ label, value }: { label: string; value: number }) {
+  const has = Number.isFinite(value) && value !== 0; // السيرفر يرجع 0 عند غياب أساس المقارنة
+  const up = value > 0;
+  const c = !has ? C.muted : up ? C.success : C.danger;
+  return (
+    <View style={[s.growth, { backgroundColor: tint(c, '12'), borderColor: tint(c, '33') }]}>
+      <View style={s.growthTop}>
+        <Ionicons name={!has ? 'remove-outline' : up ? 'trending-up' : 'trending-down'} size={18} color={c} />
+        <Text style={s.growthLabel}>{label}</Text>
+      </View>
+      <Text style={[s.growthVal, { color: c }]}>{has ? pct(value, true) : '—'}</Text>
+      <Text style={s.growthSub}>{has ? 'مقارنة بالشهر الماضي' : 'لا توجد بيانات للمقارنة'}</Text>
+    </View>
+  );
+}
+
+function DeadRow({ item }: { item: DeadItem }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <View style={s.deadRow}>
+      {item.image && !failed ? (
+        <Image source={{ uri: item.image }} style={s.thumb} onError={() => setFailed(true)} />
+      ) : (
+        <View style={[s.thumb, s.thumbEmpty]}><Ionicons name="cube-outline" size={20} color={C.muted} /></View>
+      )}
+      <View style={s.flex1}>
+        <Text style={s.deadName} numberOfLines={2}>{item.name || `#${item.id}`}</Text>
+        <Text style={s.deadSub}>{LRM}{num(item.stock)} قطعة × {money(item.price)} {IQD}</Text>
+      </View>
+      <View style={s.deadValBox}>
+        <Text style={s.deadVal}>{money(item.stock * item.price)}</Text>
+        <Text style={s.deadUnit}>{IQD}</Text>
+      </View>
+    </View>
+  );
+}
+
+const DEFINITIONS = [
+  'الفترة تُحسب من تاريخ إنشاء الطلب وبشكل متحرك (آخر 24 ساعة، 7، 30، 365 يوماً) وليست أيام تقويمية.',
+  'GMV = مجموع مبالغ الطلبات المسلَّمة فقط، شاملة رسوم التوصيل التي دفعها الزبون.',
+  'مبيعات المنتجات = GMV − رسوم التوصيل (بعد خصم أكواد الخصم).',
+  'ربح الشركة = مجموع ربح الشركة في الطلبات المسلَّمة بعد خصومات الأكواد.',
+  'الهامش = ربح الشركة ÷ مبيعات المنتجات (التوصيل مبلغ عابر فلا يدخل في المقام).',
+  'نسبة التسليم = المسلَّمة ÷ كل الطلبات. معدل النجاح = المسلَّمة ÷ (المسلَّمة + الملغاة والمرتجعة) ويستثني الطلبات التي لم تُغلق بعد.',
+  'النمو = الشهر الحالي حتى اليوم مقابل الشهر الماضي كاملاً، ولا يتأثر باختيار الفترة.',
+  'المخزون الراكد = منتجات متوفرة لم تُسلَّم منها أي قطعة خلال آخر 30 يوماً (أعلى 10 حسب الكمية).',
+];
+
+// ══════════════════════════════════════════════════════════════════
 export default function StatsTab() {
-  const qc = useQueryClient();
+  const { width } = useWindowDimensions();
+  const [range, setRange] = useState<Range>('month');
   const [refreshing, setRefreshing] = useState(false);
-  const [revenueTab, setRevenueTab] = useState<'day' | 'week' | 'month' | 'year'>('month');
-  const [activeStat, setActiveStat] = useState<string | null>(null);
+  const [showAllDead, setShowAllDead] = useState(false);
+  const [showDefs, setShowDefs] = useState(false);
 
-  const { data: statsData, isLoading, error, refetch } = useQuery({
-    queryKey: ['admin-stats-data'],
+  // مفتاح يبدأ بـ admin-stats-data لتبقى أي عملية invalidate قديمة فعّالة
+  const { data, isError, refetch, dataUpdatedAt, isFetching } = useQuery<Dashboard>({
+    queryKey: ['admin-stats-data', 'dashboard', range],
     queryFn: async () => {
-      try {
-        const { data } = await api.get('/api/admin/stats-data');
-        return data;
-      } catch (err) {
-        console.error('Stats API error:', err);
-        throw err;
-      }
+      const res = await api.get('/api/admin/stats/dashboard', { params: { range } });
+      return normalize(res.data);
     },
-    refetchInterval: 60000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
     retry: 2,
     retryDelay: 2000,
-    staleTime: 30000,
   });
+
+  // نعرض آخر بيانات ناجحة أثناء تحميل فترة جديدة بدل شاشة فارغة
+  const last = useRef<{ range: Range; data: Dashboard } | null>(null);
+  if (data) last.current = { range, data };
+  const view = data ?? last.current?.data ?? null;
+  const viewRange: Range = data ? range : last.current?.range ?? range;
+  const switching = !data && !!view;
+
+  const m: Metrics | null = useMemo(() => (view ? derive(view) : null), [view]);
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refetch();
-    setRefreshing(false);
+    try { await refetch(); } finally { setRefreshing(false); }
   };
 
-  if (isLoading && !statsData) {
+  // ── تخطيط متجاوب ──
+  const contentW = Math.min(width, MAX_W) - PAD * 2;
+  const kpiCols = width >= 600 ? 3 : 2;
+  const kpiW = Math.floor((contentW - GAP * (kpiCols - 1)) / kpiCols);
+  const panelW = width >= 900 ? Math.floor((contentW - GAP) / 2) : contentW;
+
+  if (!view || !m) {
+    if (isError) {
+      return (
+        <View style={s.center}>
+          <Ionicons name="cloud-offline-outline" size={52} color={C.danger} />
+          <Text style={s.errTitle}>تعذر تحميل الإحصائيات</Text>
+          <Text style={s.errSub}>تحقق من الاتصال بالسيرفر ثم أعد المحاولة</Text>
+          <TouchableOpacity style={s.retryBtn} onPress={() => refetch()} activeOpacity={0.85}>
+            <Ionicons name="refresh-outline" size={16} color="#fff" />
+            <Text style={s.retryTxt}>إعادة المحاولة</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
     return (
       <View style={s.center}>
-        <ActivityIndicator size="large" color={PRIMARY} />
+        <ActivityIndicator size="large" color={C.primary} />
         <Text style={s.loadingTxt}>جاري تحميل الإحصائيات...</Text>
       </View>
     );
   }
 
-  if (error && !statsData) {
-    return (
-      <View style={s.center}>
-        <Ionicons name="alert-circle-outline" size={52} color={DANGER} />
-        <Text style={s.errorTxt}>تعذر تحميل الإحصائيات</Text>
-        <Text style={s.errorSub}>تحقق من الاتصال بالسيرفر</Text>
-        <TouchableOpacity style={s.retryBtn} onPress={() => refetch()}>
-          <Ionicons name="refresh-outline" size={16} color="#fff" />
-          <Text style={s.retryTxt}>إعادة المحاولة</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
+  // ── الشلال المالي (نسب من GMV) ──
+  const base = m.gmv > 0 ? m.gmv : 1;
+  const P = (v: number) => Math.min(100, Math.max(0, (v / base) * 100));
+  const goodsPct = P(m.goods);
+  const shipPct = P(m.shipping);
+  const profitPct = P(Math.max(0, m.profit));
+  const profitColor = m.profit >= 0 ? C.success : C.danger;
 
-  const orders = statsData?.orders || [];
-  const users = statsData?.users || [];
-  const withdrawals = statsData?.withdrawals || [];
-  const products = statsData?.products || [];
-
-  const now = new Date();
-  const thisMonth = now.getMonth();
-  const thisYear = now.getFullYear();
-  const today = now.toDateString();
-  const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-  const allOrders = orders as any[];
-  const delivered = allOrders.filter(o => o.status === 'delivered');
-  const cancelled = allOrders.filter(o => o.status === 'cancelled');
-  const returned = allOrders.filter(o => o.status === 'returned');
-  const postponed = allOrders.filter(o => o.status === 'postponed');
-  const activeOrders = allOrders.filter(o => ['processing', 'shipping'].includes(o.status));
-
-  const todayOrders = allOrders.filter(o => new Date(o.createdAt).toDateString() === today);
-  const weekOrders = allOrders.filter(o => new Date(o.createdAt) >= weekAgo);
-  const monthOrders = allOrders.filter(o => {
-    const d = new Date(o.createdAt);
-    return d.getMonth() === thisMonth && d.getFullYear() === thisYear;
-  });
-  const yearOrders = allOrders.filter(o => new Date(o.createdAt).getFullYear() === thisYear);
-
-  const deliveryRate = allOrders.length > 0 ? Math.round((delivered.length / allOrders.length) * 100) : 0;
-
-  const calcRev = (arr: any[]) => {
-    const del = arr.filter(o => o.status === 'delivered');
-    return {
-      revenue: del.reduce((s, o) => s + ((o.totalAmount || 0) - (o.shippingCost || 0)), 0),
-      companyProfit: del.reduce((s, o) => s + (o.companyProfit || 0), 0),
-      shipping: del.reduce((s, o) => s + (o.shippingCost || 0), 0),
-      count: del.length,
-    };
-  };
-
-  const todayRev = calcRev(todayOrders);
-  const weekRev = calcRev(weekOrders);
-  const monthRev = calcRev(monthOrders);
-  const yearRev = calcRev(yearOrders);
-  const totalRev = calcRev(allOrders);
-
-  const activeRevTab = revenueTab === 'day' ? todayRev : revenueTab === 'week' ? weekRev : revenueTab === 'month' ? monthRev : yearRev;
-
-  const last6: { label: string; revenue: number; profit: number; count: number }[] = [];
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(thisYear, thisMonth - i, 1);
-    const m = d.getMonth();
-    const y = d.getFullYear();
-    const mo = delivered.filter(o => {
-      const od = new Date(o.createdAt);
-      return od.getMonth() === m && od.getFullYear() === y;
-    });
-    last6.push({
-      label: MONTHS[m].slice(0, 3),
-      revenue: mo.reduce((s, o) => s + ((o.totalAmount || 0) - (o.shippingCost || 0)), 0),
-      profit: mo.reduce((s, o) => s + (o.companyProfit || 0), 0),
-      count: mo.length,
-    });
-  }
-  const maxMonthRev = Math.max(...last6.map(m => m.revenue), 1);
-
-  const last7Days: { label: string; count: number }[] = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-    const ds = d.toDateString();
-    last7Days.push({
-      label: DAYS[d.getDay()].slice(0, 3),
-      count: allOrders.filter(o => new Date(o.createdAt).toDateString() === ds).length,
-    });
-  }
-  const maxDayCount = Math.max(...last7Days.map(d => d.count), 1);
-
-  const merchants = (users as any[]).filter(u => u.role !== 'admin');
-  const newThisMonth = merchants.filter(u => {
-    const d = new Date(u.createdAt);
-    return d.getMonth() === thisMonth && d.getFullYear() === thisYear;
-  });
-  const totalBalances = merchants.reduce((s, u) => s + (u.balance || 0), 0);
-  const totalPending = merchants.reduce((s, u) => s + (u.pendingBalance || 0), 0);
-
-  const merchantMap: Record<number, { name: string; count: number; revenue: number; profit: number }> = {};
-  allOrders.forEach(o => {
-    if (!o.merchantId) return;
-    if (!merchantMap[o.merchantId]) {
-      const m = merchants.find(u => u.id === o.merchantId);
-      merchantMap[o.merchantId] = { name: m?.storeName || `#${o.merchantId}`, count: 0, revenue: 0, profit: 0 };
-    }
-    merchantMap[o.merchantId].count++;
-    if (o.status === 'delivered') {
-      merchantMap[o.merchantId].revenue += ((o.totalAmount || 0) - (o.shippingCost || 0));
-      merchantMap[o.merchantId].profit += (o.companyProfit || 0);
-    }
-  });
-  const top5 = Object.values(merchantMap).sort((a, b) => b.count - a.count).slice(0, 5);
-  const maxCount = top5[0]?.count || 1;
-
-  const allProducts = products as any[];
-  const activeProducts = allProducts.filter(p => p.stock > 0);
-  const outOfStock = allProducts.filter(p => p.stock === 0);
-  const lowStock = allProducts.filter(p => p.stock > 0 && p.stock <= 5);
-  const totalStockVal = allProducts.reduce((s, p) => s + ((p.companyWholesalePrice || 0) * p.stock), 0);
-  const potentialRev = allProducts.reduce((s, p) => s + ((p.wholesalePrice || 0) * p.stock), 0);
-  const potentialProfit = potentialRev - totalStockVal;
-
-  const productSales: Record<number, { name: string; count: number; revenue: number }> = {};
-  allOrders.forEach(o => {
-    if (o.status !== 'delivered') return;
-    (o.items || []).forEach((item: any) => {
-      if (!productSales[item.productId]) {
-        productSales[item.productId] = { name: item.product?.name || `#${item.productId}`, count: 0, revenue: 0 };
-      }
-      productSales[item.productId].count += (item.quantity || 1);
-      productSales[item.productId].revenue += ((item.price || 0) * (item.quantity || 1));
-    });
-  });
-  const top5Products = Object.values(productSales).sort((a, b) => b.count - a.count).slice(0, 5);
-  const maxProdCount = top5Products[0]?.count || 1;
-
-  const ws = withdrawals as any[];
-  const pendingW = ws.filter(w => w.status === 'pending');
-  const approvedW = ws.filter(w => w.status === 'approved');
-  const paidW = ws.filter(w => w.status === 'paid');
-  const rejectedW = ws.filter(w => w.status === 'rejected');
-  const paidAmt = paidW.reduce((s, w) => s + (w.amount || 0), 0);
-  const pendingAmt = [...pendingW, ...approvedW].reduce((s, w) => s + (w.amount || 0), 0);
-
-  // الفترات السريعة
-  const quickStats = [
-    { icon: 'today-outline', label: 'طلبات اليوم', value: todayOrders.length, color: INFO, bg: '#eff6ff' },
-    { icon: 'calendar-outline', label: 'طلبات الأسبوع', value: weekOrders.length, color: PRIMARY, bg: PRIMARY + '15' },
-    { icon: 'calendar-outline', label: 'طلبات الشهر', value: monthOrders.length, color: PURPLE, bg: '#f5f3ff' },
-    { icon: 'stats-chart', label: 'طلبات السنة', value: yearOrders.length, color: SUCCESS, bg: '#ecfdf5' },
+  const funnel = [
+    { label: 'مُسلَّم', count: m.delivered, color: C.success },
+    { label: 'قيد التنفيذ', count: m.active, color: C.info },
+    { label: 'ملغي / مرتجع', count: m.lost, color: C.danger },
   ];
+
+  // ── نمو الشهر ──
+  const now = new Date();
+  const dom = now.getDate();
+  const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+  const dead = view.deadStock;
+  const deadShown = showAllDead ? dead : dead.slice(0, 5);
+  const deadTotal = dead.reduce((sum, p) => sum + p.stock * p.price, 0);
 
   return (
     <ScrollView
+      style={s.root}
       showsVerticalScrollIndicator={false}
-      contentContainerStyle={s.container}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={PRIMARY} />}>
-
-      {/* الملخص السريع - 6 بطاقات */}
-      <SectionTitle icon="stats-chart" title="الملخص السريع" color={PRIMARY} />
-      <View style={s.grid2}>
-        <KpiCard icon="cash-outline" color={SUCCESS} bg="#ecfdf5" label="الإيرادات الكلية" value={`${fmt(totalRev.revenue)} د.ع`} />
-        <KpiCard icon="trending-up-outline" color={PRIMARY} bg={PRIMARY + '15'} label="أرباح الشركة" value={`${fmt(totalRev.companyProfit)} د.ع`} />
-        <KpiCard icon="bag-outline" color={INFO} bg="#eff6ff" label="إجمالي الطلبات" value={allOrders.length} />
-        <KpiCard icon="checkmark-circle-outline" color={SUCCESS} bg="#ecfdf5" label="نسبة التسليم" value={`${deliveryRate}%`} />
-        <KpiCard icon="people-outline" color={PURPLE} bg="#f5f3ff" label="إجمالي التجار" value={merchants.length} />
-        <KpiCard icon="cube-outline" color={SECONDARY} bg="#fffbeb" label="المنتجات" value={allProducts.length} />
+      stickyHeaderIndices={[0]}
+      contentContainerStyle={s.scroll}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
+    >
+      {/* ── الترويسة + اختيار الفترة (ثابتة) ── */}
+      <View style={s.header}>
+        <View style={[s.headerInner, { width: contentW }]}>
+          <View style={s.headerTop}>
+            <Text style={s.headerTitle}>نظرة عامة</Text>
+            <View style={s.updated}>
+              {isFetching ? <ActivityIndicator size="small" color={C.primary} /> : <Ionicons name="time-outline" size={13} color={C.muted} />}
+              <Text style={s.updatedTxt}>{dataUpdatedAt ? `آخر تحديث ${clock(dataUpdatedAt)}` : 'جاري التحديث'}</Text>
+            </View>
+          </View>
+          <View style={s.seg}>
+            {RANGES.map(r => {
+              const on = r.key === range;
+              return (
+                <TouchableOpacity
+                  key={r.key} activeOpacity={0.8} onPress={() => setRange(r.key)}
+                  accessibilityRole="button" accessibilityState={{ selected: on }}
+                  style={[s.segItem, on && s.segItemOn]}
+                >
+                  <Text style={[s.segTxt, on && s.segTxtOn]}>{r.short}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
       </View>
 
-      {/* الإيرادات والأرباح - مع تبويبات */}
-      <SectionTitle icon="cash" title="الإيرادات والأرباح" color={SUCCESS} />
-      <View style={s.tabs}>
-        {(['day', 'week', 'month', 'year'] as const).map((k) => {
-          const labels = { day: 'اليوم', week: 'الأسبوع', month: 'الشهر', year: 'السنة' };
-          return (
-            <TouchableOpacity key={k} style={[s.tab, revenueTab === k && s.tabActive]} onPress={() => setRevenueTab(k)}>
-              <Text style={[s.tabTxt, revenueTab === k && s.tabTxtActive]}>{labels[k]}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <View style={[s.body, { width: contentW }, switching && s.dim]}>
+        {isError && (
+          <TouchableOpacity style={s.banner} onPress={() => refetch()} activeOpacity={0.85}>
+            <Ionicons name="alert-circle-outline" size={18} color={C.warning} />
+            <Text style={s.bannerTxt}>تعذّر التحديث، يتم عرض آخر بيانات محمّلة. اضغط للمحاولة مجدداً</Text>
+          </TouchableOpacity>
+        )}
+        {m.total === 0 && (
+          <View style={s.banner}>
+            <Ionicons name="information-circle-outline" size={18} color={C.info} />
+            <Text style={s.bannerTxt}>لا توجد طلبات في هذه الفترة</Text>
+          </View>
+        )}
 
-      <View style={s.card}>
-        <View style={s.revenueGrid}>
-          <View style={[s.revBox, { borderColor: SUCCESS + '40' }]}>
-            <Ionicons name="cash-outline" size={20} color={SUCCESS} />
-            <Text style={[s.revVal, { color: SUCCESS }]}>{fmt(activeRevTab.revenue)} د.ع</Text>
-            <Text style={s.revLabel}>الإيرادات</Text>
-            <Text style={s.revSub}>{activeRevTab.count} طلب مسلّم</Text>
+        {/* ── البطاقة الرئيسية: ربح الشركة ── */}
+        <View style={s.hero}>
+          <View style={s.heroDeco1} />
+          <View style={s.heroDeco2} />
+          <View style={s.heroTop}>
+            <Text style={s.heroLabel}>ربح الشركة</Text>
+            <View style={s.heroPill}><Text style={s.heroPillTxt}>{RANGES.find(r => r.key === viewRange)?.long}</Text></View>
           </View>
-          <View style={[s.revBox, { borderColor: PRIMARY + '40' }]}>
-            <Ionicons name="trending-up-outline" size={20} color={PRIMARY} />
-            <Text style={[s.revVal, { color: PRIMARY }]}>{fmt(activeRevTab.companyProfit)} د.ع</Text>
-            <Text style={s.revLabel}>أرباح الشركة</Text>
-            <Text style={s.revSub}>بعد خصم التكلفة</Text>
+          <Text style={s.heroValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
+            {money(m.profit)}<Text style={s.heroUnit}> {IQD}</Text>
+          </Text>
+          <View style={s.heroChips}>
+            <View style={s.heroChip}>
+              <Ionicons name="pie-chart-outline" size={13} color="#fff" />
+              <Text style={s.heroChipTxt}>هامش {pct(m.marginGoods)} من مبيعات المنتجات</Text>
+            </View>
+            {m.profitPerOrder !== null && (
+              <View style={s.heroChip}>
+                <Ionicons name="receipt-outline" size={13} color="#fff" />
+                <Text style={s.heroChipTxt}>{money(m.profitPerOrder)} {IQD} لكل طلب</Text>
+              </View>
+            )}
           </View>
-          <View style={[s.revBox, { borderColor: INFO + '40' }]}>
-            <Ionicons name="car-outline" size={20} color={INFO} />
-            <Text style={[s.revVal, { color: INFO }]}>{fmt(activeRevTab.shipping)} د.ع</Text>
-            <Text style={s.revLabel}>رسوم التوصيل</Text>
-            <Text style={s.revSub}>إجمالي الشحن</Text>
+        </View>
+
+        {/* ── المؤشرات ── */}
+        <View style={s.grid}>
+          <Kpi width={kpiW} icon="cash-outline" color={C.success} label="إجمالي المبيعات GMV"
+            value={money(m.gmv)} unit={IQD} sub={`${LRM}${num(m.delivered)} طلب مسلَّم`} />
+          <Kpi width={kpiW} icon="pricetags-outline" color={C.primary} label="مبيعات المنتجات"
+            value={money(m.goods)} unit={IQD} sub="بدون رسوم التوصيل" />
+          <Kpi width={kpiW} icon="car-outline" color={C.info} label="رسوم التوصيل"
+            value={money(m.shipping)} unit={IQD} sub={`${pct(ratio(m.shipping, m.gmv))} من GMV`} />
+          <Kpi width={kpiW} icon="basket-outline" color={C.purple} label="متوسط قيمة الطلب"
+            value={m.delivered > 0 ? money(m.aov) : '—'} unit={m.delivered > 0 ? IQD : undefined} sub="شامل التوصيل" />
+          <Kpi width={kpiW} icon="checkmark-done-outline" color={C.success} label="الطلبات المسلَّمة"
+            value={LRM + num(m.delivered)} sub={`من ${LRM}${num(m.total)} طلب`} />
+          <Kpi width={kpiW} icon="trending-up-outline" color={profitColor} label="هامش الربح"
+            value={pct(m.marginGoods)} sub={`${pct(m.marginGmv)} من GMV`} />
+        </View>
+
+        {/* ── الشلال المالي + مسار الطلبات ── */}
+        <View style={s.panels}>
+          <Card width={panelW} icon="layers-outline" color={C.primary} title="الشلال المالي"
+            hint="من إجمالي المبيعات إلى ربح الشركة">
+            <WaterfallRow label="إجمالي المبيعات (GMV)" text={money(m.gmv)} start={0} width={100} color={C.primary} />
+            <WaterfallRow label="رسوم التوصيل" text={minus(m.shipping)} start={goodsPct} width={shipPct} color={C.info} />
+            <WaterfallRow label="تكلفة البضاعة وحصة التجار" text={minus(m.rest)}
+              start={profitPct} width={Math.max(0, goodsPct - profitPct)} color={C.amber} />
+            <View style={s.wfDivider} />
+            <WaterfallRow label="ربح الشركة" text={money(m.profit)} start={0} width={profitPct} color={profitColor} />
+          </Card>
+
+          <Card width={panelW} icon="git-branch-outline" color={C.info} title="مسار الطلبات"
+            hint={`${LRM}${num(m.total)} طلب في الفترة`}>
+            <View style={s.funnelBar}>
+              {funnel.filter(f => f.count > 0).map((f, i) => (
+                <View key={f.label} style={{ flex: f.count, backgroundColor: f.color, borderStartWidth: i > 0 ? 2 : 0, borderColor: '#fff' }} />
+              ))}
+              {m.total === 0 && <View style={{ flex: 1, backgroundColor: C.track }} />}
+            </View>
+            {funnel.map(f => (
+              <View key={f.label} style={s.legendRow}>
+                <View style={[s.dot, { backgroundColor: f.color }]} />
+                <Text style={s.legendLabel}>{f.label}</Text>
+                <Text style={s.legendCount}>{LRM}{num(f.count)}</Text>
+                <Text style={s.legendPct}>{pct(ratio(f.count, m.total))}</Text>
+              </View>
+            ))}
+            <View style={s.wfDivider} />
+            <View style={s.statsRow}>
+              <Stat label="نسبة التسليم" value={pct(m.fulfilment)} color={C.success} />
+              <Stat label="معدل النجاح (للمنتهية)" value={pct(m.successClosed)} color={C.primary} />
+              <Stat label="نسبة الفقد" value={pct(m.lossRate)} color={C.danger} />
+            </View>
+          </Card>
+        </View>
+
+        {/* ── النمو الشهري ── */}
+        <Card width={contentW} icon="stats-chart-outline" color={C.success} title="النمو الشهري"
+          hint="الشهر الحالي مقابل الشهر الماضي — لا يتأثر باختيار الفترة">
+          <View style={s.growthRow}>
+            <GrowthBlock label="إجمالي المبيعات" value={view.growth.gmv} />
+            <GrowthBlock label="ربح الشركة" value={view.growth.profit} />
           </View>
-          <View style={[s.revBox, { borderColor: WARNING + '40' }]}>
-            <Ionicons name="calculator-outline" size={20} color={WARNING} />
-            <Text style={[s.revVal, { color: WARNING }]}>
-              {activeRevTab.revenue > 0 ? `${Math.round((activeRevTab.companyProfit / activeRevTab.revenue) * 100)}%` : '0%'}
+          {dom < dim && (
+            <Text style={s.note}>
+              الشهر الحالي لم يكتمل (اليوم {dom} من {dim}) بينما يُقارن بالشهر الماضي كاملاً، لذا يبدو النمو أقل في بداية الشهر.
             </Text>
-            <Text style={s.revLabel}>هامش الربح</Text>
-            <Text style={s.revSub}>نسبة الأرباح</Text>
+          )}
+        </Card>
+
+        {/* ── المخزون الراكد ── */}
+        <Card width={contentW} icon="snow-outline" color={C.amber} title="مخزون راكد"
+          hint="متوفر ولم يُسلَّم منه شيء خلال آخر 30 يوماً">
+          {dead.length === 0 ? (
+            <View style={s.emptyBox}>
+              <Ionicons name="checkmark-circle-outline" size={30} color={C.success} />
+              <Text style={s.emptyTxt}>لا يوجد مخزون راكد</Text>
+            </View>
+          ) : (
+            <>
+              <View style={s.deadSummary}>
+                <Text style={s.deadSummaryLabel}>قيمة أعلى {dead.length} منتجات راكدة (بسعر الجملة)</Text>
+                <Text style={s.deadSummaryVal}>{money(deadTotal)} {IQD}</Text>
+              </View>
+              {deadShown.map(p => <DeadRow key={p.id} item={p} />)}
+              {dead.length > 5 && (
+                <TouchableOpacity style={s.moreBtn} onPress={() => setShowAllDead(v => !v)} activeOpacity={0.8}>
+                  <Text style={s.moreTxt}>{showAllDead ? 'عرض أقل' : `عرض الكل (${dead.length})`}</Text>
+                  <Ionicons name={showAllDead ? 'chevron-up' : 'chevron-down'} size={14} color={C.primary} />
+                </TouchableOpacity>
+              )}
+            </>
+          )}
+        </Card>
+
+        {/* ── طريقة الحساب ── */}
+        <TouchableOpacity style={s.defsToggle} onPress={() => setShowDefs(v => !v)} activeOpacity={0.8}>
+          <Ionicons name="calculator-outline" size={16} color={C.sub} />
+          <Text style={s.defsTitle}>كيف تُحسب الأرقام؟</Text>
+          <Ionicons name={showDefs ? 'chevron-up' : 'chevron-down'} size={16} color={C.muted} />
+        </TouchableOpacity>
+        {showDefs && (
+          <View style={s.defsBox}>
+            {DEFINITIONS.map((t, i) => (
+              <View key={i} style={s.defRow}>
+                <Text style={s.defBullet}>•</Text>
+                <Text style={s.defTxt}>{t}</Text>
+              </View>
+            ))}
           </View>
-        </View>
-      </View>
-
-      {/* مخطط آخر 6 أشهر */}
-      <View style={s.card}>
-        <Text style={s.cardTitle}>📈 الإيرادات — آخر ٦ أشهر</Text>
-        {last6.map((m, i) => (
-          <View key={i} style={s.monthRow}>
-            <Text style={s.monthLabel}>{m.label}</Text>
-            <View style={s.monthBars}>
-              <View style={s.barTrack}>
-                <View style={[s.barFill, { width: m.revenue > 0 ? Math.max((m.revenue / maxMonthRev) * BAR_W * 0.6, 4) : 0, backgroundColor: SUCCESS }]} />
-              </View>
-              <View style={s.barTrack}>
-                <View style={[s.barFill, { width: m.profit > 0 ? Math.max((m.profit / maxMonthRev) * BAR_W * 0.6, 4) : 0, backgroundColor: PRIMARY }]} />
-              </View>
-            </View>
-            <View style={s.monthMeta}>
-              <Text style={[s.monthRev, { color: SUCCESS }]}>{fmt(m.revenue)}</Text>
-              <Text style={[s.monthProfit, { color: PRIMARY }]}>{fmt(m.profit)}</Text>
-            </View>
-          </View>
-        ))}
-        <View style={s.legend}>
-          <View style={s.legendItem}><View style={[s.legendDot, { backgroundColor: SUCCESS }]} /><Text style={s.legendTxt}>الإيرادات</Text></View>
-          <View style={s.legendItem}><View style={[s.legendDot, { backgroundColor: PRIMARY }]} /><Text style={s.legendTxt}>الأرباح</Text></View>
-        </View>
-      </View>
-
-      {/* إحصائيات الطلبات السريعة */}
-      <SectionTitle icon="bag-handle" title="الطلبات" color={INFO} />
-      <View style={s.grid2}>
-        {quickStats.map((item, i) => (
-          <View key={i} style={[s.kpiCard, { borderTopColor: item.color }]}>
-            <View style={[s.kpiIcon, { backgroundColor: item.bg }]}>
-              <Ionicons name={item.icon as any} size={20} color={item.color} />
-            </View>
-            <Text style={[s.kpiVal, { color: item.color }]}>{item.value}</Text>
-            <Text style={s.kpiLabel}>{item.label}</Text>
-          </View>
-        ))}
-      </View>
-
-      {/* توزيع الطلبات حسب الحالة */}
-      <View style={s.card}>
-        <Text style={s.cardTitle}>📦 توزيع الطلبات حسب الحالة</Text>
-        {[
-          { label: 'مسلّم', count: delivered.length, color: SUCCESS },
-          { label: 'نشط', count: activeOrders.length, color: INFO },
-          { label: 'ملغي', count: cancelled.length, color: DANGER },
-          { label: 'مرتجع', count: returned.length, color: WARNING },
-          { label: 'مؤجل', count: postponed.length, color: PURPLE },
-        ].map((item, i) => (
-          <BarRow key={i} label={item.label} count={item.count}
-            max={Math.max(delivered.length, activeOrders.length, cancelled.length, returned.length, postponed.length, 1)}
-            color={item.color} />
-        ))}
-        <View style={s.divider} />
-        <View style={s.infoRow}>
-          <Ionicons name="checkmark-circle-outline" size={14} color={SUCCESS} />
-          <Text style={s.infoTxt}>نسبة التسليم: <Text style={{ color: SUCCESS, fontWeight: 'bold' }}>{deliveryRate}%</Text></Text>
-        </View>
-      </View>
-
-      {/* طلبات آخر 7 أيام */}
-      <View style={s.card}>
-        <Text style={s.cardTitle}>📅 الطلبات — آخر ٧ أيام</Text>
-        {last7Days.map((d, i) => (
-          <BarRow key={i} label={d.label} count={d.count} max={maxDayCount} color={INFO} />
-        ))}
-      </View>
-
-      {/* أكثر 5 تجار نشاطاً */}
-      <View style={s.card}>
-        <Text style={s.cardTitle}>🏆 أكثر ٥ تجار نشاطاً</Text>
-        {top5.length === 0 ? (
-          <Text style={s.emptyTxt}>لا توجد بيانات</Text>
-        ) : (
-          top5.map((m, i) => (
-            <View key={i} style={s.merchantRow}>
-              <View style={[s.rankBadge, { backgroundColor: MERCHANT_COLORS[i] + '20' }]}>
-                <Text style={[s.rankTxt, { color: MERCHANT_COLORS[i] }]}>#{i + 1}</Text>
-              </View>
-              <View style={s.merchantInfo}>
-                <Text style={s.merchantName}>{m.name}</Text>
-                <View style={s.barTrack}>
-                  <View style={[s.barFill, { width: Math.max((m.count / maxCount) * BAR_W * 0.5, 4), backgroundColor: MERCHANT_COLORS[i] }]} />
-                </View>
-              </View>
-              <View style={s.merchantStats}>
-                <Text style={[s.mVal, { color: MERCHANT_COLORS[i] }]}>{m.count} طلب</Text>
-                <Text style={[s.mSub, { color: SUCCESS }]}>{fmt(m.revenue)} د.ع</Text>
-                <Text style={[s.mSub, { color: PRIMARY }]}>ربح: {fmt(m.profit)}</Text>
-              </View>
-            </View>
-          ))
         )}
       </View>
-
-      {/* إحصائيات المنتجات */}
-      <SectionTitle icon="cube" title="المنتجات والمخزون" color={SECONDARY} />
-      <View style={s.grid2}>
-        <KpiCard icon="cube-outline" color={PRIMARY} bg={PRIMARY + '15'} label="إجمالي المنتجات" value={allProducts.length} />
-        <KpiCard icon="checkmark-outline" color={SUCCESS} bg="#ecfdf5" label="متوفر بالمخزون" value={activeProducts.length} />
-        <KpiCard icon="alert-circle-outline" color={WARNING} bg="#fffbeb" label="مخزون منخفض (≤٥)" value={lowStock.length} />
-        <KpiCard icon="close-circle-outline" color={DANGER} bg="#fef2f2" label="نفذ من المخزون" value={outOfStock.length} />
-        <KpiCard icon="cash-outline" color={SUCCESS} bg="#ecfdf5" label="قيمة المخزون" value={`${fmt(totalStockVal)} د.ع`} sub="بسعر الشركة" />
-        <KpiCard icon="trending-up-outline" color={PRIMARY} bg={PRIMARY + '15'} label="الربح المحتمل" value={`${fmt(potentialProfit)} د.ع`} sub="لو بيع كله" />
-      </View>
-
-      {/* أكثر 5 منتجات مبيعاً */}
-      {top5Products.length > 0 && (
-        <View style={s.card}>
-          <Text style={s.cardTitle}>🔥 أكثر ٥ منتجات مبيعاً</Text>
-          {top5Products.map((p, i) => (
-            <BarRow key={i} label={p.name.slice(0, 16) + (p.name.length > 16 ? '…' : '')}
-              count={p.count} max={maxProdCount} color={MERCHANT_COLORS[i]}
-              sub={`${fmt(p.revenue)} د.ع`} />
-          ))}
-        </View>
-      )}
-
-      {/* إحصائيات التجار */}
-      <SectionTitle icon="storefront" title="التجار" color={PURPLE} />
-      <View style={s.grid2}>
-        <KpiCard icon="people-outline" color={PURPLE} bg="#f5f3ff" label="إجمالي التجار" value={merchants.length} />
-        <KpiCard icon="person-add-outline" color={SECONDARY} bg="#fffbeb" label="جدد هذا الشهر" value={newThisMonth.length} />
-        <KpiCard icon="wallet-outline" color={SUCCESS} bg="#ecfdf5" label="إجمالي الأرصدة" value={`${fmt(totalBalances)} د.ع`} />
-        <KpiCard icon="time-outline" color={WARNING} bg="#fffbeb" label="أرصدة معلقة" value={`${fmt(totalPending)} د.ع`} />
-      </View>
-
-      {/* إحصائيات السحوبات */}
-      <SectionTitle icon="wallet" title="السحوبات" color={WARNING} />
-      <View style={s.card}>
-        <View style={s.wGrid}>
-          {[
-            { label: 'معلق', count: pendingW.length, amount: pendingW.reduce((s, w) => s + (w.amount || 0), 0), color: WARNING, icon: 'time-outline' },
-            { label: 'مقبول', count: approvedW.length, amount: approvedW.reduce((s, w) => s + (w.amount || 0), 0), color: INFO, icon: 'checkmark-outline' },
-            { label: 'مدفوع', count: paidW.length, amount: paidW.reduce((s, w) => s + (w.amount || 0), 0), color: SUCCESS, icon: 'cash-outline' },
-            { label: 'مرفوض', count: rejectedW.length, amount: rejectedW.reduce((s, w) => s + (w.amount || 0), 0), color: DANGER, icon: 'close-circle-outline' },
-          ].map((item, i) => (
-            <View key={i} style={[s.wBox, { borderColor: item.color + '40', backgroundColor: item.color + '08' }]}>
-              <Ionicons name={item.icon as any} size={18} color={item.color} />
-              <Text style={[s.wCount, { color: item.color }]}>{item.count}</Text>
-              <Text style={s.wLabel}>{item.label}</Text>
-              <Text style={[s.wAmount, { color: item.color }]}>{fmt(item.amount)} د.ع</Text>
-            </View>
-          ))}
-        </View>
-        <View style={s.divider} />
-        <View style={s.rowStats}>
-          <View style={s.statPair}>
-            <Text style={[s.statPairVal, { color: SUCCESS }]}>{fmt(paidAmt)} د.ع</Text>
-            <Text style={s.statPairLabel}>إجمالي المدفوع</Text>
-          </View>
-          <View style={s.rowDiv} />
-          <View style={s.statPair}>
-            <Text style={[s.statPairVal, { color: WARNING }]}>{fmt(pendingAmt)} د.ع</Text>
-            <Text style={s.statPairLabel}>قيد الانتظار</Text>
-          </View>
-        </View>
-      </View>
-
     </ScrollView>
   );
 }
 
+// ══════════════════════════════════════════════════════════════════
+const shadow = {
+  shadowColor: '#0f172a', shadowOpacity: 0.05, shadowRadius: 10,
+  shadowOffset: { width: 0, height: 3 }, elevation: 1,
+} as const;
+
 const s = StyleSheet.create({
-  container: { padding: 12, paddingBottom: 60 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingTop: 80, gap: 12 },
-  loadingTxt: { fontSize: 14, color: '#9ca3af' },
-  emptyTxt: { textAlign: 'center', color: '#9ca3af', padding: 20 },
-
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
-    marginTop: 10,
-    borderRightWidth: 3,
-    paddingRight: 8,
-    borderRightColor: PRIMARY,
-  },
-  sectionTitle: { fontSize: 15, fontWeight: 'bold', color: '#111827' },
-
-  grid2: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
-  kpiCard: {
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 14,
-    width: (width - 44) / 2,
-    alignItems: 'center',
-    gap: 5,
-    borderTopWidth: 3,
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
-    borderWidth: 1,
-    borderColor: '#e8edf2',
-  },
-  kpiIcon: { width: 40, height: 40, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
-  kpiVal: { fontSize: 18, fontWeight: 'bold', textAlign: 'center' },
-  kpiLabel: { fontSize: 11, color: '#6b7280', fontWeight: '600', textAlign: 'center' },
-  kpiSub: { fontSize: 10, color: '#9ca3af', textAlign: 'center' },
-
-  card: {
-    backgroundColor: '#fff',
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
-    borderWidth: 1,
-    borderColor: '#e8edf2',
-  },
-  cardTitle: { fontSize: 13, fontWeight: 'bold', color: '#374151', textAlign: 'right', marginBottom: 14 },
-
-  tabs: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  tab: { flex: 1, paddingVertical: 8, borderRadius: 12, backgroundColor: '#f3f4f6', alignItems: 'center' },
-  tabActive: { backgroundColor: PRIMARY },
-  tabTxt: { fontSize: 12, color: '#6b7280', fontWeight: '600' },
-  tabTxtActive: { color: '#fff', fontWeight: 'bold' },
-
-  revenueGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  revBox: {
-    width: (width - 68) / 2,
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    gap: 4,
-  },
-  revVal: { fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
-  revLabel: { fontSize: 12, color: '#374151', fontWeight: '700' },
-  revSub: { fontSize: 10, color: '#9ca3af' },
-
-  monthRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  monthLabel: { fontSize: 11, color: '#374151', fontWeight: '600', width: 32 },
-  monthMeta: { width: 70, alignItems: 'flex-end', gap: 2 },
-  monthRev: { fontSize: 10, fontWeight: 'bold' },
-  monthProfit: { fontSize: 10, fontWeight: '600' },
-  monthBars: { flex: 1, gap: 4 },
-  legend: { flexDirection: 'row', justifyContent: 'center', gap: 20, marginTop: 10 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendTxt: { fontSize: 11, color: '#6b7280', fontWeight: '600' },
-
-  barRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
-  barLabel: { fontSize: 11, color: '#374151', fontWeight: '600', width: 50 },
-  barTrack: { flex: 1, height: 8, backgroundColor: '#f3f4f6', borderRadius: 4, overflow: 'hidden' },
-  barFill: { height: 8, borderRadius: 4 },
-  barMeta: { width: 60, alignItems: 'flex-end', gap: 1 },
-  barCount: { fontSize: 12, fontWeight: 'bold', color: '#374151' },
-  barSub: { fontSize: 9, color: '#9ca3af' },
-
-  divider: { height: 1, backgroundColor: '#f3f4f6', marginVertical: 12 },
-  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  infoTxt: { fontSize: 12, color: '#6b7280' },
-
-  rowStats: { flexDirection: 'row' },
-  rowDiv: { width: 1, backgroundColor: '#f3f4f6' },
-  statPair: { flex: 1, alignItems: 'center', gap: 4 },
-  statPairVal: { fontSize: 14, fontWeight: 'bold' },
-  statPairLabel: { fontSize: 11, color: '#9ca3af', fontWeight: '600' },
-
-  merchantRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
-  rankBadge: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
-  rankTxt: { fontSize: 12, fontWeight: 'bold' },
-  merchantInfo: { flex: 1, gap: 5 },
-  merchantName: { fontSize: 12, color: '#374151', fontWeight: '700', textAlign: 'right' },
-  merchantStats: { alignItems: 'flex-end', gap: 2 },
-  mVal: { fontSize: 12, fontWeight: 'bold' },
-  mSub: { fontSize: 10, fontWeight: '600' },
-
-  wGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  wBox: {
-    width: (width - 68) / 2,
-    borderRadius: 14,
-    padding: 12,
-    alignItems: 'center',
-    gap: 4,
-    borderWidth: 1.5,
-  },
-  wCount: { fontSize: 22, fontWeight: 'bold' },
-  wLabel: { fontSize: 11, color: '#6b7280', fontWeight: '600' },
-  wAmount: { fontSize: 11, fontWeight: '700' },
-
-  errorTxt: { fontSize: 16, fontWeight: '800', color: '#374151', marginTop: 8 },
-  errorSub: { fontSize: 13, color: '#9ca3af' },
-  retryBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: PRIMARY, paddingHorizontal: 20, paddingVertical: 10,
-    borderRadius: 12, marginTop: 12,
-  },
+  root: { flex: 1, backgroundColor: C.bg },
+  scroll: { alignItems: 'center', paddingBottom: 48 },
+  flex1: { flex: 1 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10, padding: 24, backgroundColor: C.bg },
+  loadingTxt: { fontSize: 14, color: C.muted, marginTop: 6 },
+  errTitle: { fontSize: 17, fontWeight: '800', color: C.text, marginTop: 6 },
+  errSub: { fontSize: 13, color: C.muted, textAlign: 'center' },
+  retryBtn: { flexDirection: ROW, alignItems: 'center', gap: 8, backgroundColor: C.primary, paddingHorizontal: 22, paddingVertical: 11, borderRadius: 14, marginTop: 10 },
   retryTxt: { color: '#fff', fontWeight: '700', fontSize: 14 },
+
+  header: { alignSelf: 'stretch', alignItems: 'center', backgroundColor: C.bg, paddingTop: 12, paddingBottom: 10, paddingHorizontal: PAD },
+  headerInner: { gap: 10 },
+  headerTop: { flexDirection: ROW, alignItems: 'center', justifyContent: 'space-between' },
+  headerTitle: { fontSize: 20, fontWeight: '800', color: C.text },
+  updated: { flexDirection: ROW, alignItems: 'center', gap: 5 },
+  updatedTxt: { fontSize: 11.5, color: C.muted, fontWeight: '600' },
+  seg: { flexDirection: ROW, backgroundColor: '#e8edf3', borderRadius: 14, padding: 3, gap: 3 },
+  segItem: { flex: 1, paddingVertical: 9, borderRadius: 11, alignItems: 'center' },
+  segItemOn: { backgroundColor: '#fff', ...shadow },
+  segTxt: { fontSize: 12.5, fontWeight: '700', color: C.sub },
+  segTxtOn: { color: C.primary },
+
+  body: { gap: GAP },
+  dim: { opacity: 0.55 },
+  banner: { flexDirection: ROW, alignItems: 'center', gap: 8, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: C.border, padding: 12 },
+  bannerTxt: { flex: 1, fontSize: 12.5, color: C.sub, fontWeight: '600', textAlign: 'right' },
+
+  hero: { backgroundColor: C.primary, borderRadius: 24, padding: 20, gap: 10, overflow: 'hidden' },
+  heroDeco1: { position: 'absolute', width: 190, height: 190, borderRadius: 95, backgroundColor: 'rgba(255,255,255,0.07)', top: -70, end: -50 },
+  heroDeco2: { position: 'absolute', width: 120, height: 120, borderRadius: 60, backgroundColor: 'rgba(255,255,255,0.06)', bottom: -45, start: 20 },
+  heroTop: { flexDirection: ROW, alignItems: 'center', justifyContent: 'space-between' },
+  heroLabel: { color: 'rgba(255,255,255,0.85)', fontSize: 14, fontWeight: '700' },
+  heroPill: { backgroundColor: 'rgba(255,255,255,0.18)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
+  heroPillTxt: { color: '#fff', fontSize: 11.5, fontWeight: '700' },
+  heroValue: { color: '#fff', fontSize: 34, fontWeight: '800', textAlign: 'right', fontVariant: ['tabular-nums'] },
+  heroUnit: { fontSize: 15, fontWeight: '600', color: 'rgba(255,255,255,0.8)' },
+  heroChips: { flexDirection: ROW, flexWrap: 'wrap', gap: 8 },
+  heroChip: { flexDirection: ROW, alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12 },
+  heroChipTxt: { color: '#fff', fontSize: 11.5, fontWeight: '700' },
+
+  grid: { flexDirection: ROW, flexWrap: 'wrap', gap: GAP },
+  kpi: { backgroundColor: C.card, borderRadius: 20, padding: 14, gap: 4, alignItems: START, borderWidth: 1, borderColor: C.border, ...shadow },
+  kpiIcon: { width: 36, height: 36, borderRadius: 11, justifyContent: 'center', alignItems: 'center', marginBottom: 4 },
+  kpiLabel: { fontSize: 12, color: C.sub, fontWeight: '700', textAlign: 'right', alignSelf: 'stretch' },
+  kpiValue: { fontSize: 19, fontWeight: '800', color: C.text, textAlign: 'right', alignSelf: 'stretch', fontVariant: ['tabular-nums'] },
+  kpiUnit: { fontSize: 11, fontWeight: '600', color: C.muted },
+  kpiSub: { fontSize: 11, color: C.muted, textAlign: 'right', alignSelf: 'stretch' },
+
+  panels: { flexDirection: ROW, flexWrap: 'wrap', gap: GAP, alignItems: 'flex-start' },
+  card: { backgroundColor: C.card, borderRadius: 22, padding: 16, gap: 12, borderWidth: 1, borderColor: C.border, ...shadow },
+  cardHead: { flexDirection: ROW, alignItems: 'center', gap: 10 },
+  cardIcon: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: C.text, textAlign: 'right' },
+  cardHint: { fontSize: 11.5, color: C.muted, textAlign: 'right', marginTop: 1 },
+
+  wfRow: { gap: 6 },
+  wfHead: { flexDirection: ROW, alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  wfLabel: { flex: 1, fontSize: 12.5, color: C.sub, fontWeight: '700', textAlign: 'right' },
+  wfVal: { fontSize: 13.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  wfUnit: { fontSize: 10.5, fontWeight: '600', color: C.muted },
+  wfTrack: { flexDirection: ROW, height: 14, borderRadius: 7, backgroundColor: C.track, overflow: 'hidden' },
+  wfDivider: { height: 1, backgroundColor: C.border },
+
+  funnelBar: { flexDirection: ROW, height: 16, borderRadius: 8, overflow: 'hidden', backgroundColor: C.track },
+  legendRow: { flexDirection: ROW, alignItems: 'center', gap: 8 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  legendLabel: { flex: 1, fontSize: 13, color: C.sub, fontWeight: '700', textAlign: 'right' },
+  legendCount: { fontSize: 13.5, fontWeight: '800', color: C.text, fontVariant: ['tabular-nums'] },
+  legendPct: { width: 58, fontSize: 12, color: C.muted, fontWeight: '700', textAlign: 'left' },
+  statsRow: { flexDirection: ROW, gap: 8 },
+  stat: { flex: 1, backgroundColor: '#f8fafc', borderRadius: 14, paddingVertical: 10, paddingHorizontal: 6, alignItems: 'center', gap: 3 },
+  statVal: { fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  statLabel: { fontSize: 10.5, color: C.muted, fontWeight: '700', textAlign: 'center' },
+
+  growthRow: { flexDirection: ROW, flexWrap: 'wrap', gap: GAP },
+  growth: { flexGrow: 1, flexBasis: 150, borderRadius: 16, borderWidth: 1, padding: 14, gap: 4 },
+  growthTop: { flexDirection: ROW, alignItems: 'center', gap: 6 },
+  growthLabel: { fontSize: 12.5, fontWeight: '700', color: C.sub },
+  growthVal: { fontSize: 26, fontWeight: '800', textAlign: 'right', fontVariant: ['tabular-nums'] },
+  growthSub: { fontSize: 11, color: C.muted, textAlign: 'right' },
+  note: { fontSize: 11.5, color: C.muted, lineHeight: 18, textAlign: 'right' },
+
+  emptyBox: { alignItems: 'center', gap: 6, paddingVertical: 14 },
+  emptyTxt: { fontSize: 13, color: C.muted, fontWeight: '600' },
+  deadSummary: { backgroundColor: tint(C.amber, '14'), borderRadius: 14, padding: 12, gap: 2 },
+  deadSummaryLabel: { fontSize: 11.5, color: C.sub, fontWeight: '700', textAlign: 'right' },
+  deadSummaryVal: { fontSize: 17, fontWeight: '800', color: C.amber, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  deadRow: { flexDirection: ROW, alignItems: 'center', gap: 12, paddingVertical: 4 },
+  thumb: { width: 46, height: 46, borderRadius: 12, backgroundColor: C.track },
+  thumbEmpty: { justifyContent: 'center', alignItems: 'center' },
+  deadName: { fontSize: 13, fontWeight: '700', color: C.text, textAlign: 'right' },
+  deadSub: { fontSize: 11, color: C.muted, textAlign: 'right', marginTop: 2 },
+  deadValBox: { alignItems: 'center', minWidth: 76 },
+  deadVal: { fontSize: 13.5, fontWeight: '800', color: C.text, fontVariant: ['tabular-nums'] },
+  deadUnit: { fontSize: 10, color: C.muted, fontWeight: '600' },
+  moreBtn: { flexDirection: ROW, alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8 },
+  moreTxt: { fontSize: 12.5, color: C.primary, fontWeight: '800' },
+
+  defsToggle: { flexDirection: ROW, alignItems: 'center', gap: 8, backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 14 },
+  defsTitle: { flex: 1, fontSize: 13, fontWeight: '700', color: C.sub, textAlign: 'right' },
+  defsBox: { backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 14, gap: 8 },
+  defRow: { flexDirection: ROW, gap: 8 },
+  defBullet: { color: C.primary, fontWeight: '800' },
+  defTxt: { flex: 1, fontSize: 12, color: C.sub, lineHeight: 19, textAlign: 'right' },
 });
