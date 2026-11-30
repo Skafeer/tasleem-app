@@ -2,12 +2,15 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, ActivityIndicator, KeyboardAvoidingView, Platform,
-  Alert, Clipboard, Image, RefreshControl, Modal,
+  Alert, Clipboard, Image, RefreshControl, Modal, Pressable,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
+import * as FileSystem from 'expo-file-system/legacy';
 import api from '../../src/lib/api';
 import { toast } from '../../src/lib/toast';
 
@@ -26,7 +29,7 @@ const formatDate = (date: string) => {
 
 type SortType = 'recent' | 'unread' | 'most';
 
-const ChatBubble = ({ item, nextItem, onLongPress }: any) => {
+const ChatBubble = ({ item, nextItem, onLongPress, onImagePress }: any) => {
   const isAdmin = item.from_admin;
   const showDate = !nextItem || formatDate(item.created_at) !== formatDate(nextItem.created_at);
 
@@ -49,7 +52,11 @@ const ChatBubble = ({ item, nextItem, onLongPress }: any) => {
           activeOpacity={0.85}>
           <View style={[s.bubble, isAdmin ? s.bubbleAdmin : s.bubbleUser]}>
             {item.image_url && (
-              <Image source={{ uri: item.image_url }} style={s.messageImage} resizeMode="cover" />
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={() => onImagePress(item.image_url)}>
+                <Image source={{ uri: item.image_url }} style={s.messageImage} resizeMode="cover" />
+              </TouchableOpacity>
             )}
             {!!item.message && (
               <Text style={[s.bubbleText, isAdmin ? s.bubbleTextAdmin : s.bubbleTextUser]}>
@@ -68,6 +75,7 @@ const ChatBubble = ({ item, nextItem, onLongPress }: any) => {
 
 export default function SupportTab() {
   const qc = useQueryClient();
+  const { width: screenW, height: screenH } = useWindowDimensions();
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [reply, setReply] = useState('');
   const [search, setSearch] = useState('');
@@ -75,6 +83,11 @@ export default function SupportTab() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const flatListRef = useRef<FlatList>(null);
+
+  // عارض الصورة
+  const [viewerImage, setViewerImage] = useState<string | null>(null);
+  const [viewerSize, setViewerSize] = useState<{ w: number; h: number } | null>(null);
+  const [savingImage, setSavingImage] = useState(false);
 
   const prevUnreadCount = useRef<number>(0);
 
@@ -106,6 +119,28 @@ export default function SupportTab() {
       }, 200);
     }
   }, [selectedUser]);
+
+  // حساب حجم الصورة الفعلي داخل الشاشة حتى يكون الضغط "خارج الصورة" دقيقاً
+  useEffect(() => {
+    if (!viewerImage) {
+      setViewerSize(null);
+      return;
+    }
+    const maxW = screenW;
+    const maxH = screenH * 0.8;
+    Image.getSize(
+      viewerImage,
+      (w, h) => {
+        if (!w || !h) {
+          setViewerSize({ w: maxW, h: maxW });
+          return;
+        }
+        const ratio = Math.min(maxW / w, maxH / h);
+        setViewerSize({ w: w * ratio, h: h * ratio });
+      },
+      () => setViewerSize({ w: maxW, h: maxW }),
+    );
+  }, [viewerImage, screenW, screenH]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -199,6 +234,46 @@ export default function SupportTab() {
   const handleLongPress = (msg: string) => {
     Clipboard.setString(msg);
     Alert.alert('', 'تم نسخ الرسالة');
+  };
+
+  // تحميل الصورة إلى معرض الجهاز
+  const handleSaveImage = async () => {
+    if (!viewerImage || savingImage) return;
+    setSavingImage(true);
+    try {
+      const perm = await MediaLibrary.requestPermissionsAsync(true);
+      if (!perm.granted) {
+        Alert.alert('تنبيه', 'يرجى السماح بالوصول إلى المعرض لحفظ الصورة');
+        return;
+      }
+
+      let localUri: string;
+
+      if (viewerImage.startsWith('data:')) {
+        // صورة base64
+        const base64 = viewerImage.split(',')[1] || '';
+        localUri = `${FileSystem.cacheDirectory}support_${Date.now()}.jpg`;
+        await FileSystem.writeAsStringAsync(localUri, base64, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+      } else {
+        // رابط عادي
+        const cleanUrl = viewerImage.split('?')[0];
+        const match = cleanUrl.match(/\.(jpg|jpeg|png|webp|gif)$/i);
+        const ext = match ? match[1].toLowerCase() : 'jpg';
+        const target = `${FileSystem.cacheDirectory}support_${Date.now()}.${ext}`;
+        const res = await FileSystem.downloadAsync(viewerImage, target);
+        if (res.status && res.status !== 200) throw new Error('download failed');
+        localUri = res.uri;
+      }
+
+      await MediaLibrary.saveToLibraryAsync(localUri);
+      toast.success('تم حفظ الصورة في المعرض');
+    } catch {
+      toast.error('فشل حفظ الصورة');
+    } finally {
+      setSavingImage(false);
+    }
   };
 
   const confirmBlock = (user: any) => {
@@ -372,6 +447,7 @@ export default function SupportTab() {
                   item={item}
                   nextItem={msgs[index + 1]}
                   onLongPress={handleLongPress}
+                  onImagePress={(url: string) => setViewerImage(url)}
                 />
               )}
             />
@@ -409,6 +485,60 @@ export default function SupportTab() {
               </TouchableOpacity>
             </View>
           </KeyboardAvoidingView>
+
+          {/* ✅ عارض الصورة (داخل مودال المحادثة ليعمل على iOS أيضاً) */}
+          <Modal
+            visible={!!viewerImage}
+            transparent
+            animationType="fade"
+            statusBarTranslucent
+            onRequestClose={() => setViewerImage(null)}
+          >
+            <View style={s.viewerContainer}>
+              {/* الخلفية: الضغط عليها يغلق العارض */}
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={() => setViewerImage(null)}
+              />
+
+              {/* الصورة: الضغط عليها لا يغلق */}
+              <View style={s.viewerCenter} pointerEvents="box-none">
+                {viewerSize ? (
+                  <Pressable onPress={() => { }}>
+                    <Image
+                      source={{ uri: viewerImage || undefined }}
+                      style={{ width: viewerSize.w, height: viewerSize.h }}
+                      resizeMode="contain"
+                    />
+                  </Pressable>
+                ) : (
+                  <ActivityIndicator color="#fff" size="large" />
+                )}
+              </View>
+
+              {/* أزرار الأعلى */}
+              <SafeAreaView style={s.viewerTopBar} edges={['top']} pointerEvents="box-none">
+                <View style={s.viewerTopRow} pointerEvents="box-none">
+                  <TouchableOpacity
+                    style={s.viewerBtn}
+                    onPress={() => setViewerImage(null)}>
+                    <Ionicons name="close" size={22} color="#fff" />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={s.viewerBtn}
+                    onPress={handleSaveImage}
+                    disabled={savingImage}>
+                    {savingImage ? (
+                      <ActivityIndicator color="#fff" size="small" />
+                    ) : (
+                      <Ionicons name="download-outline" size={22} color="#fff" />
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </SafeAreaView>
+            </View>
+          </Modal>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
@@ -639,4 +769,36 @@ const s = StyleSheet.create({
     alignItems: 'center',
   },
   sendBtnOff: { backgroundColor: '#d1d5db' },
+
+  // عارض الصورة
+  viewerContainer: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.92)',
+  },
+  viewerCenter: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  viewerTopBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  viewerTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  viewerBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
 });
