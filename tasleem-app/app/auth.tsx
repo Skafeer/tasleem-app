@@ -139,10 +139,7 @@ export default function AuthScreen() {
   // ── ✅ إرسال رمز استعادة كلمة المرور ─────────────────────────
   const sendResetOtpMutation = useMutation({
     mutationFn: async () => {
-      const res = await api.post('/api/auth/send-otp', {
-  phone,
-  type: 'forgot_password'
-});
+      const res = await api.post('/api/auth/send-otp', { phone, type: 'forgot_password' });
       return res.data;
     },
     onSuccess: () => {
@@ -260,6 +257,7 @@ export default function AuthScreen() {
 
   const handleResetPassword = () => {
     if (!newPassword.trim()) { toast.warning('يرجى إدخال كلمة المرور الجديدة'); return; }
+    if (newPassword.trim().length < 6) { toast.warning('كلمة المرور يجب أن تكون 6 أحرف على الأقل'); return; }
     if (newPassword !== confirmPassword) { toast.warning('كلمتا المرور غير متطابقتين'); return; }
     resetPasswordMutation.mutate();
   };
@@ -453,7 +451,7 @@ export default function AuthScreen() {
                           </TouchableOpacity>
                           <TextInput
                             style={s.fieldInput}
-                            placeholder="كلمة المرور الجديدة"
+                            placeholder="كلمة المرور الجديدة (6 أحرف على الأقل)"
                             value={newPassword}
                             onChangeText={setNewPassword}
                             secureTextEntry={!showNewPass}
