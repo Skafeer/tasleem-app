@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import {
   View, Text, StyleSheet, TouchableOpacity,
   FlatList, TextInput, ActivityIndicator, Alert, Animated,
-  RefreshControl
+  RefreshControl, Clipboard
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -99,6 +99,23 @@ export default function OrdersScreen() {
   const [activeTab, setActiveTab] = useState('active');
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  // ✅ نسخ رقم الطلب
+  const copyOrderId = (id: number) => {
+    Clipboard.setString(String(id));
+    setCopiedId(id);
+    toast.success('تم نسخ رقم الطلب');
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedId(null), 1500);
+  };
 
   // ✅ جلب بيانات المستخدم الحالي لمعرفة دوره
   const { data: currentUser } = useQuery({
@@ -181,6 +198,7 @@ export default function OrdersScreen() {
   const renderOrder = ({ item: o }: any) => {
     const status = STATUS[o.status] || STATUS.processing;
     const canCancel = CANCELLABLE.includes(o.status);
+    const isCopied = copiedId === o.id;
 
     return (
       <TouchableOpacity
@@ -194,7 +212,20 @@ export default function OrdersScreen() {
             <Ionicons name={status.icon} size={14} color={status.color} />
             <Text style={[s.statusText, { color: status.color }]}>{status.label}</Text>
           </View>
-          <Text style={s.orderId}>طلب #{o.id}</Text>
+
+          {/* ✅ رقم الطلب + أيقونة النسخ داخل مربع شفاف بحواف خفيفة */}
+          <TouchableOpacity
+            style={[s.orderIdBox, isCopied && s.orderIdBoxCopied]}
+            onPress={() => copyOrderId(o.id)}
+            activeOpacity={0.7}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+            <Text style={s.orderId}>طلب #{o.id}</Text>
+            <Ionicons
+              name={isCopied ? 'checkmark' : 'copy-outline'}
+              size={14}
+              color={isCopied ? '#10b981' : PRIMARY}
+            />
+          </TouchableOpacity>
         </View>
 
         {/* معلومات الزبون */}
@@ -328,6 +359,7 @@ export default function OrdersScreen() {
           data={filtered}
           keyExtractor={(item: any) => item.id.toString()}
           renderItem={renderOrder}
+          extraData={copiedId}
           contentContainerStyle={s.listContent}
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -486,8 +518,25 @@ const s = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+
+  // ✅ مربع رقم الطلب (شفاف نوعاً ما + حواف خفيفة)
+  orderIdBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: PRIMARY + '0D',
+    borderWidth: 1,
+    borderColor: PRIMARY + '26',
+  },
+  orderIdBoxCopied: {
+    backgroundColor: '#10b9811A',
+    borderColor: '#10b98155',
+  },
   orderId: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: 'bold',
     color: '#111827',
   },
