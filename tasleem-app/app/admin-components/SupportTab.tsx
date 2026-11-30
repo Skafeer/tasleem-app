@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, ActivityIndicator, KeyboardAvoidingView, Platform,
-  Alert, Clipboard, Image, RefreshControl, useWindowDimensions,
+  Alert, Clipboard, Image, RefreshControl, Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -26,8 +26,7 @@ const formatDate = (date: string) => {
 
 type SortType = 'recent' | 'unread' | 'most';
 
-// مكوّن رسالة واحدة - RTL صحيح
-const ChatBubble = ({ item, nextItem, onLongPress, index }: any) => {
+const ChatBubble = ({ item, nextItem, onLongPress }: any) => {
   const isAdmin = item.from_admin;
   const showDate = !nextItem || formatDate(item.created_at) !== formatDate(nextItem.created_at);
 
@@ -69,7 +68,6 @@ const ChatBubble = ({ item, nextItem, onLongPress, index }: any) => {
 
 export default function SupportTab() {
   const qc = useQueryClient();
-  const { height: SCREEN_HEIGHT } = useWindowDimensions(); // ✅ جلب ارتفاع الشاشة
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [reply, setReply] = useState('');
   const [search, setSearch] = useState('');
@@ -78,7 +76,6 @@ export default function SupportTab() {
   const [refreshing, setRefreshing] = useState(false);
   const flatListRef = useRef<FlatList>(null);
 
-  // مراقبة عدد الرسائل غير المقروءة
   const prevUnreadCount = useRef<number>(0);
 
   const { data: conversations = [], isLoading, refetch } = useQuery({
@@ -92,7 +89,6 @@ export default function SupportTab() {
 
   const convList = conversations as any[];
 
-  // إشعار بالرسائل الجديدة
   useEffect(() => {
     if (!convList.length) return;
     const totalUnread = convList.reduce((sum: number, c: any) => sum + (c.unread || 0), 0);
@@ -103,7 +99,6 @@ export default function SupportTab() {
     prevUnreadCount.current = totalUnread;
   }, [convList]);
 
-  // عند اختيار مستخدم، التمرير إلى أحدث رسالة (نهاية المحادثة)
   useEffect(() => {
     if (selectedUser && flatListRef.current) {
       setTimeout(() => {
@@ -239,190 +234,190 @@ export default function SupportTab() {
       });
   }, [convList, search, sort]);
 
-  // ── قائمة المحادثات ──
-  if (!selectedUser) {
-    return (
-      <SafeAreaView style={s.container} edges={['bottom']}>
-        {/* شريط البحث */}
-        <View style={s.searchBox}>
-          <Ionicons name="search-outline" size={18} color="#9ca3af" />
-          <TextInput
-            style={s.searchInput}
-            value={search}
-            onChangeText={setSearch}
-            placeholder="بحث عن تاجر..."
-            placeholderTextColor="#9ca3af"
-            textAlign="right"
-          />
-          {search ? (
-            <TouchableOpacity onPress={() => setSearch('')}>
-              <Ionicons name="close-circle" size={17} color="#9ca3af" />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* أزرار الترتيب */}
-        <View style={s.sortRow}>
-          {([['recent', 'الأحدث'], ['unread', 'غير مقروء'], ['most', 'الأكثر']] as [SortType, string][]).map(([key, label]) => (
-            <TouchableOpacity
-              key={key}
-              style={[s.sortBtn, sort === key && s.sortBtnActive]}
-              onPress={() => setSort(key as SortType)}>
-              <Text style={[s.sortText, sort === key && s.sortTextActive]}>{label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {isLoading ? (
-          <View style={s.center}>
-            <ActivityIndicator color={PRIMARY} />
-          </View>
-        ) : filtered.length === 0 ? (
-          <View style={s.center}>
-            <Ionicons name="chatbubbles-outline" size={48} color="#d1d5db" />
-            <Text style={s.emptyText}>لا توجد محادثات</Text>
-          </View>
-        ) : (
-          <FlatList
-            data={filtered}
-            keyExtractor={(item: any) => String(item.userId)}
-            contentContainerStyle={s.listContent}
-            refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={PRIMARY} />
-            }
-            renderItem={({ item }: any) => {
-              const msgs = item.messages || [];
-              const last = msgs[msgs.length - 1];
-              return (
-                <TouchableOpacity
-                  style={s.convCard}
-                  onPress={() => {
-                    setSelectedUser(item);
-                    if (item.unread > 0) markAsRead(item.userId);
-                  }}>
-                  <View style={s.convAvatar}>
-                    <Text style={s.convAvatarText}>{item.storeName?.charAt(0) || 'ت'}</Text>
-                    {item.unread > 0 && (
-                      <View style={s.unreadBadge}>
-                        <Text style={s.unreadText}>{item.unread > 99 ? '99+' : item.unread}</Text>
-                      </View>
-                    )}
-                  </View>
-                  <View style={s.convInfo}>
-                    <View style={s.convTop}>
-                      <Text style={s.convTime}>{last ? formatTime(last.created_at) : ''}</Text>
-                      <Text style={s.convName}>{item.storeName}</Text>
-                    </View>
-                    {last ? (
-                      <Text style={[s.convLastMsg, item.unread > 0 && s.convLastMsgBold]} numberOfLines={1}>
-                        {last.from_admin ? '↩ ' : ''}{last.image_url ? '📷 صورة' : last.message}
-                      </Text>
-                    ) : (
-                      <Text style={s.convPhone}>{item.phone}</Text>
-                    )}
-                  </View>
-                </TouchableOpacity>
-              );
-            }}
-          />
-        )}
-      </SafeAreaView>
-    );
-  }
-
-  // ── نافذة المحادثة (RTL صحيح) ──
-  const msgs = [...(selectedUser.messages || [])].reverse();
+  const msgs = selectedUser ? [...(selectedUser.messages || [])].reverse() : [];
 
   return (
-    // ✅ التعديل هنا: إعطاء ارتفاع ثابت للشاشة (SCREEN_HEIGHT - 80) لضمان ثبات الهيدر ومنع تمرير الصفحة الخارجية
-    <SafeAreaView style={[s.container, { height: SCREEN_HEIGHT - 80 }]} edges={['bottom']}>
-      {/* هيدر المحادثة - سيكون ثابتاً الآن */}
-      <View style={s.chatHeader}>
-        <TouchableOpacity style={s.backBtn} onPress={() => setSelectedUser(null)}>
-          <Ionicons name="chevron-back" size={22} color="#111827" />
-        </TouchableOpacity>
-        <View style={s.chatHeaderInfo}>
-          <Text style={s.chatHeaderName}>{selectedUser.storeName}</Text>
-          <Text style={s.chatHeaderPhone}>{selectedUser.phone}</Text>
-        </View>
-        <TouchableOpacity
-          style={[s.blockBtn, selectedUser.isBlocked && s.unblockBtn]}
-          onPress={() => confirmBlock(selectedUser)}>
-          <Ionicons
-            name={selectedUser.isBlocked ? 'lock-open-outline' : 'ban-outline'}
-            size={18}
-            color={selectedUser.isBlocked ? '#4ade80' : '#fca5a5'}
-          />
-        </TouchableOpacity>
+    <SafeAreaView style={s.container} edges={['bottom']}>
+      {/* شريط البحث */}
+      <View style={s.searchBox}>
+        <Ionicons name="search-outline" size={18} color="#9ca3af" />
+        <TextInput
+          style={s.searchInput}
+          value={search}
+          onChangeText={setSearch}
+          placeholder="بحث عن تاجر..."
+          placeholderTextColor="#9ca3af"
+          textAlign="right"
+        />
+        {search ? (
+          <TouchableOpacity onPress={() => setSearch('')}>
+            <Ionicons name="close-circle" size={17} color="#9ca3af" />
+          </TouchableOpacity>
+        ) : null}
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
-        <FlatList
-          ref={flatListRef}
-          data={msgs}
-          keyExtractor={(item: any) => String(item.id)}
-          inverted
-          contentContainerStyle={s.messagesList}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          ListEmptyComponent={
-            <View style={s.emptyChat}>
-              <Ionicons name="chatbubbles-outline" size={48} color="#d1d5db" />
-              <Text style={s.emptyText}>لا توجد رسائل</Text>
-            </View>
-          }
-          renderItem={({ item, index }: any) => (
-            <ChatBubble
-              item={item}
-              nextItem={msgs[index + 1]}
-              onLongPress={handleLongPress}
-              index={index}
-            />
-          )}
-        />
-
-        {/* شريط الإدخال */}
-        <View style={s.inputRow}>
+      {/* أزرار الترتيب */}
+      <View style={s.sortRow}>
+        {([['recent', 'الأحدث'], ['unread', 'غير مقروء'], ['most', 'الأكثر']] as [SortType, string][]).map(([key, label]) => (
           <TouchableOpacity
-            style={[s.sendBtn, (!reply.trim() || sendReply.isPending) && s.sendBtnOff]}
-            onPress={handleSend}
-            disabled={!reply.trim() || sendReply.isPending}>
-            {sendReply.isPending ? (
-              <ActivityIndicator color="#fff" size="small" />
-            ) : (
-              <Ionicons name="send" size={18} color="#fff" />
-            )}
+            key={key}
+            style={[s.sortBtn, sort === key && s.sortBtnActive]}
+            onPress={() => setSort(key as SortType)}>
+            <Text style={[s.sortText, sort === key && s.sortTextActive]}>{label}</Text>
           </TouchableOpacity>
+        ))}
+      </View>
 
-          <TextInput
-            style={s.input}
-            value={reply}
-            onChangeText={setReply}
-            placeholder="اكتب ردك..."
-            placeholderTextColor="#9ca3af"
-            textAlign="right"
-            multiline
-            maxLength={500}
-          />
-
-          <TouchableOpacity style={s.imageBtn} onPress={handlePickImage} disabled={uploadingImage}>
-            {uploadingImage ? (
-              <ActivityIndicator color={PRIMARY} size="small" />
-            ) : (
-              <Ionicons name="image-outline" size={22} color={PRIMARY} />
-            )}
-          </TouchableOpacity>
+      {isLoading ? (
+        <View style={s.center}>
+          <ActivityIndicator color={PRIMARY} />
         </View>
-      </KeyboardAvoidingView>
+      ) : filtered.length === 0 ? (
+        <View style={s.center}>
+          <Ionicons name="chatbubbles-outline" size={48} color="#d1d5db" />
+          <Text style={s.emptyText}>لا توجد محادثات</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={(item: any) => String(item.userId)}
+          contentContainerStyle={s.listContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={PRIMARY} />
+          }
+          renderItem={({ item }: any) => {
+            const msgs = item.messages || [];
+            const last = msgs[msgs.length - 1];
+            return (
+              <TouchableOpacity
+                style={s.convCard}
+                onPress={() => {
+                  setSelectedUser(item);
+                  if (item.unread > 0) markAsRead(item.userId);
+                }}>
+                <View style={s.convAvatar}>
+                  <Text style={s.convAvatarText}>{item.storeName?.charAt(0) || 'ت'}</Text>
+                  {item.unread > 0 && (
+                    <View style={s.unreadBadge}>
+                      <Text style={s.unreadText}>{item.unread > 99 ? '99+' : item.unread}</Text>
+                    </View>
+                  )}
+                </View>
+                <View style={s.convInfo}>
+                  <View style={s.convTop}>
+                    <Text style={s.convTime}>{last ? formatTime(last.created_at) : ''}</Text>
+                    <Text style={s.convName}>{item.storeName}</Text>
+                  </View>
+                  {last ? (
+                    <Text style={[s.convLastMsg, item.unread > 0 && s.convLastMsgBold]} numberOfLines={1}>
+                      {last.from_admin ? '↩ ' : ''}{last.image_url ? '📷 صورة' : last.message}
+                    </Text>
+                  ) : (
+                    <Text style={s.convPhone}>{item.phone}</Text>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+      )}
+
+      {/* ✅ استخدام Modal لعزل المحادثة تماماً وجعل الهيدر ثابتاً */}
+      <Modal
+        visible={!!selectedUser}
+        animationType="slide"
+        onRequestClose={() => setSelectedUser(null)}
+      >
+        <SafeAreaView style={s.modalContainer} edges={['top', 'bottom']}>
+          {/* هيدر المحادثة - سيكون ثابتاً الآن */}
+          <View style={s.chatHeader}>
+            <TouchableOpacity style={s.backBtn} onPress={() => setSelectedUser(null)}>
+              <Ionicons name="chevron-back" size={22} color="#111827" />
+            </TouchableOpacity>
+            <View style={s.chatHeaderInfo}>
+              <Text style={s.chatHeaderName}>{selectedUser?.storeName}</Text>
+              <Text style={s.chatHeaderPhone}>{selectedUser?.phone}</Text>
+            </View>
+            <TouchableOpacity
+              style={[s.blockBtn, selectedUser?.isBlocked && s.unblockBtn]}
+              onPress={() => confirmBlock(selectedUser)}>
+              <Ionicons
+                name={selectedUser?.isBlocked ? 'lock-open-outline' : 'ban-outline'}
+                size={18}
+                color={selectedUser?.isBlocked ? '#4ade80' : '#fca5a5'}
+              />
+            </TouchableOpacity>
+          </View>
+
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            <FlatList
+              ref={flatListRef}
+              data={msgs}
+              keyExtractor={(item: any) => String(item.id)}
+              inverted
+              contentContainerStyle={s.messagesList}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={
+                <View style={s.emptyChat}>
+                  <Ionicons name="chatbubbles-outline" size={48} color="#d1d5db" />
+                  <Text style={s.emptyText}>لا توجد رسائل</Text>
+                </View>
+              }
+              renderItem={({ item, index }: any) => (
+                <ChatBubble
+                  item={item}
+                  nextItem={msgs[index + 1]}
+                  onLongPress={handleLongPress}
+                />
+              )}
+            />
+
+            {/* شريط الإدخال */}
+            <View style={s.inputRow}>
+              <TouchableOpacity
+                style={[s.sendBtn, (!reply.trim() || sendReply.isPending) && s.sendBtnOff]}
+                onPress={handleSend}
+                disabled={!reply.trim() || sendReply.isPending}>
+                {sendReply.isPending ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Ionicons name="send" size={18} color="#fff" />
+                )}
+              </TouchableOpacity>
+
+              <TextInput
+                style={s.input}
+                value={reply}
+                onChangeText={setReply}
+                placeholder="اكتب ردك..."
+                placeholderTextColor="#9ca3af"
+                textAlign="right"
+                multiline
+                maxLength={500}
+              />
+
+              <TouchableOpacity style={s.imageBtn} onPress={handlePickImage} disabled={uploadingImage}>
+                {uploadingImage ? (
+                  <ActivityIndicator color={PRIMARY} size="small" />
+                ) : (
+                  <Ionicons name="image-outline" size={22} color={PRIMARY} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const s = StyleSheet.create({
   container: { flex: 1, backgroundColor: BG },
+  modalContainer: { flex: 1, backgroundColor: BG },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingTop: 60, gap: 12 },
   emptyText: { fontSize: 15, color: '#9ca3af' },
   listContent: { paddingBottom: 20 },
