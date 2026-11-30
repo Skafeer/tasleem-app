@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, FlatList,
   ActivityIndicator, TextInput, Modal, Alert, Animated,
-  Dimensions, ScrollView, RefreshControl
+  Dimensions, ScrollView, RefreshControl, KeyboardAvoidingView,
+  Keyboard, Pressable
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,6 +17,9 @@ const GOLD = '#f59e0b';
 const SUCCESS = '#10b981';
 const DANGER = '#ef4444';
 const BG = '#f2f6f9';
+
+// ✅ عدد أرقام البطاقة
+const CARD_LENGTH = 13;
 
 const STATUS: any = {
   pending:  { label: 'قيد المعالجة', color: '#f59e0b', bg: '#fffbeb', icon: 'time-outline' },
@@ -77,6 +81,14 @@ export default function WalletScreen() {
     setRefreshing(false);
   };
 
+  // ✅ إغلاق نافذة السحب (زر إلغاء / الضغط خارج البطاقة / زر الرجوع)
+  const closeModal = () => {
+    Keyboard.dismiss();
+    setIsOpen(false);
+    setAmountError('');
+    setCardError('');
+  };
+
   const createWithdrawal = useMutation({
     mutationFn: async (body: any) => {
       const { data } = await api.post('/api/withdrawals', body);
@@ -85,6 +97,7 @@ export default function WalletScreen() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['my-withdrawals'] });
       queryClient.invalidateQueries({ queryKey: ['user'] });
+      Keyboard.dismiss();
       setIsOpen(false);
       setAmount('');
       setCardNumber('');
@@ -117,8 +130,8 @@ export default function WalletScreen() {
     if (!cardNumber || cardNumber.trim() === '') {
       setCardError('يرجى إدخال رقم البطاقة');
       isValid = false;
-    } else if (!/^\d{10}$/.test(trimmedCard)) {
-      setCardError('رقم البطاقة يجب أن يحتوي على 10 أرقام بالضبط');
+    } else if (!new RegExp(`^\\d{${CARD_LENGTH}}$`).test(trimmedCard)) {
+      setCardError(`رقم البطاقة يجب أن يحتوي على ${CARD_LENGTH} رقم بالضبط`);
       isValid = false;
     } else {
       setCardError('');
@@ -299,71 +312,83 @@ export default function WalletScreen() {
         </ScrollView>
 
         {/* Modal السحب */}
-        <Modal visible={isOpen} transparent animationType="slide">
-          <View style={s.modalOverlay}>
-            <View style={s.modalCard}>
-              <View style={s.modalHandle} />
-              <View style={s.modalIcon}>
-                <Ionicons name="wallet-outline" size={32} color={PRIMARY} />
+        <Modal
+          visible={isOpen}
+          transparent
+          animationType="slide"
+          statusBarTranslucent
+          onRequestClose={closeModal}>
+          {/* ✅ البطاقة كاملة تصعد فوق الكيبورد */}
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+            <View style={s.modalOverlay}>
+              {/* ✅ الضغط على أي مكان فارغ خارج البطاقة يغلق النافذة */}
+              <Pressable style={StyleSheet.absoluteFill} onPress={closeModal} />
+
+              <View style={s.modalCard}>
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                  bounces={false}>
+                  <View style={s.modalHandle} />
+                  <View style={s.modalIcon}>
+                    <Ionicons name="wallet-outline" size={32} color={PRIMARY} />
+                  </View>
+                  <Text style={s.modalTitle}>طلب سحب جديد</Text>
+
+                  <View style={s.availBox}>
+                    <Text style={s.availLabel}>الرصيد المتاح</Text>
+                    <Text style={s.availVal}>{(user?.balance || 0).toLocaleString()} د.ع</Text>
+                  </View>
+
+                  <Text style={s.label}>المبلغ المراد سحبه</Text>
+                  <TextInput
+                    style={[s.input, amountError && s.inputErr]}
+                    placeholder="أدخل المبلغ"
+                    placeholderTextColor="#9ca3af"
+                    value={amount}
+                    onChangeText={(t) => {
+                      setAmount(t);
+                      if (amountError) setAmountError('');
+                    }}
+                    keyboardType="numeric"
+                    textAlign="right"
+                  />
+                  {amountError && <Text style={s.errText}>{amountError}</Text>}
+
+                  <Text style={s.label}>رقم بطاقة الدفع</Text>
+                  <TextInput
+                    style={[s.input, cardError && s.inputErr]}
+                    placeholder={`${CARD_LENGTH} رقم`}
+                    placeholderTextColor="#9ca3af"
+                    value={cardNumber}
+                    onChangeText={(t) => {
+                      setCardNumber(t.replace(/[^0-9]/g, '').slice(0, CARD_LENGTH));
+                      if (cardError) setCardError('');
+                    }}
+                    keyboardType="numeric"
+                    maxLength={CARD_LENGTH}
+                    textAlign="right"
+                  />
+                  {cardError && <Text style={s.errText}>{cardError}</Text>}
+
+                  <TouchableOpacity
+                    style={[s.confirmBtn, createWithdrawal.isPending && s.confirmBtnDisabled]}
+                    onPress={handleWithdraw}
+                    disabled={createWithdrawal.isPending}>
+                    {createWithdrawal.isPending ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={s.confirmText}>تأكيد السحب</Text>
+                    )}
+                  </TouchableOpacity>
+                  
+                  <TouchableOpacity style={s.cancelBtn} onPress={closeModal}>
+                    <Text style={s.cancelText}>إلغاء</Text>
+                  </TouchableOpacity>
+                </ScrollView>
               </View>
-              <Text style={s.modalTitle}>طلب سحب جديد</Text>
-
-              <View style={s.availBox}>
-                <Text style={s.availLabel}>الرصيد المتاح</Text>
-                <Text style={s.availVal}>{(user?.balance || 0).toLocaleString()} د.ع</Text>
-              </View>
-
-              <Text style={s.label}>المبلغ المراد سحبه</Text>
-              <TextInput
-                style={[s.input, amountError && s.inputErr]}
-                placeholder="أدخل المبلغ"
-                placeholderTextColor="#9ca3af"
-                value={amount}
-                onChangeText={(t) => {
-                  setAmount(t);
-                  if (amountError) setAmountError('');
-                }}
-                keyboardType="numeric"
-                textAlign="right"
-              />
-              {amountError && <Text style={s.errText}>{amountError}</Text>}
-
-              <Text style={s.label}>رقم بطاقة الدفع</Text>
-              <TextInput
-                style={[s.input, cardError && s.inputErr]}
-                placeholder="10 أرقام"
-                placeholderTextColor="#9ca3af"
-                value={cardNumber}
-                onChangeText={(t) => {
-                  setCardNumber(t.replace(/[^0-9]/g, '').slice(0, 10));
-                  if (cardError) setCardError('');
-                }}
-                keyboardType="numeric"
-                maxLength={10}
-                textAlign="right"
-              />
-              {cardError && <Text style={s.errText}>{cardError}</Text>}
-
-              <TouchableOpacity
-                style={[s.confirmBtn, createWithdrawal.isPending && s.confirmBtnDisabled]}
-                onPress={handleWithdraw}
-                disabled={createWithdrawal.isPending}>
-                {createWithdrawal.isPending ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={s.confirmText}>تأكيد السحب</Text>
-                )}
-              </TouchableOpacity>
-              
-              <TouchableOpacity style={s.cancelBtn} onPress={() => {
-                setIsOpen(false);
-                setAmountError('');
-                setCardError('');
-              }}>
-                <Text style={s.cancelText}>إلغاء</Text>
-              </TouchableOpacity>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </View>
@@ -733,6 +758,7 @@ const s = StyleSheet.create({
     borderTopRightRadius: 28,
     padding: 20,
     paddingBottom: 32,
+    maxHeight: '92%',
   },
   modalHandle: {
     width: 40,
