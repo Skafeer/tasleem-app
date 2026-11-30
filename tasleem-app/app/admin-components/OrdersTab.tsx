@@ -1,5 +1,5 @@
 // app/admin-components/OrdersTab.tsx
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   TextInput, ActivityIndicator, FlatList, Image,
@@ -69,6 +69,10 @@ export default function OrdersTab() {
   const [editOrder, setEditOrder] = useState<any>(null);
   const [editForm, setEditForm] = useState<any>({});
 
+  // ✅ تأكيد نسخ رقم الطلب
+  const [copiedOrderId, setCopiedOrderId] = useState<number | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // ✅ Export states
   const [exporting, setExporting] = useState<false | 'csv' | 'pdf'>(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -79,6 +83,12 @@ export default function OrdersTab() {
     }, 500);
     return () => clearTimeout(handler);
   }, [searchTerm]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   const {
     data: ordersData,
@@ -157,6 +167,14 @@ export default function OrdersTab() {
   const copy = (text: string, label: string) => {
     Clipboard.setString(text ?? '');
     toast.success(`تم نسخ ${label}`);
+  };
+
+  // ✅ نسخ رقم الطلب مع تأكيد بصري
+  const copyOrderId = (id: number) => {
+    copy(String(id), 'رقم الطلب');
+    setCopiedOrderId(id);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedOrderId(null), 1500);
   };
 
   const formatDate = (d: string) => {
@@ -723,6 +741,7 @@ export default function OrdersTab() {
       {/* قائمة الطلبات */}
       <FlatList
         data={filtered}
+        extraData={copiedOrderId}
         keyExtractor={i => i.id.toString()}
         contentContainerStyle={s.listContent}
         showsVerticalScrollIndicator={false}
@@ -739,14 +758,26 @@ export default function OrdersTab() {
           const isOpen = expanded === o.id;
           const items = o.items || [];
           const isStoreOrder = o.source === 'store';
+          const isCopied = copiedOrderId === o.id;
 
           return (
             <View style={[s.card, isStoreOrder && s.cardFromStore]}>
               <View style={s.cardHeader}>
                 <View style={s.orderIdRow}>
-                  {/* ✅ صف: رقم الطلب + badge المصدر */}
+                  {/* ✅ صف: رقم الطلب (مع أيقونة النسخ) + badge المصدر */}
                   <View style={s.orderIdWithSource}>
-                    <Text style={s.orderId}>#{o.id}</Text>
+                    <TouchableOpacity
+                      style={[s.orderIdBox, isCopied && s.orderIdBoxCopied]}
+                      onPress={() => copyOrderId(o.id)}
+                      activeOpacity={0.7}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                      <Text style={s.orderId}>#{o.id}</Text>
+                      <Ionicons
+                        name={isCopied ? 'checkmark' : 'copy-outline'}
+                        size={14}
+                        color={isCopied ? SUCCESS : PRIMARY}
+                      />
+                    </TouchableOpacity>
                     <View style={[s.sourceBadge, { backgroundColor: src.bg }]}>
                       <Ionicons name={src.icon} size={10} color={src.color} />
                       <Text style={[s.sourceBadgeTxt, { color: src.color }]}>
@@ -1317,6 +1348,24 @@ const s = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
+
+  // ✅ مربع رقم الطلب (شفاف نوعاً ما + حواف خفيفة)
+  orderIdBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: PRIMARY + '0D',
+    borderWidth: 1,
+    borderColor: PRIMARY + '26',
+  },
+  orderIdBoxCopied: {
+    backgroundColor: '#10b9811A',
+    borderColor: '#10b98155',
+  },
+
   sourceBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1330,7 +1379,7 @@ const s = StyleSheet.create({
     fontWeight: '800',
   },
 
-  orderId: { fontSize: 16, fontWeight: 'bold', color: '#111827' },
+  orderId: { fontSize: 15, fontWeight: 'bold', color: '#111827' },
   dateRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   dateTxt: { fontSize: 11, color: '#9ca3af' },
   statusPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, paddingVertical: 7, borderRadius: 20 },

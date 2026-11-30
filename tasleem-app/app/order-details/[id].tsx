@@ -4,11 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   View, Text, StyleSheet, Image, ScrollView,
-  TouchableOpacity, ActivityIndicator, RefreshControl, Animated
+  TouchableOpacity, ActivityIndicator, RefreshControl, Animated, Clipboard
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../../src/lib/api';
+import { toast } from '../../src/lib/toast';
 
 const PRIMARY = '#0c6679';
 const SECONDARY = '#f5a006';
@@ -66,6 +67,14 @@ export default function OrderDetailsScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
   const [refreshing, setRefreshing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   const { data: order, isLoading, refetch } = useQuery({
     queryKey: ['order', id],
@@ -74,6 +83,16 @@ export default function OrderDetailsScreen() {
       return data;
     },
   });
+
+  // ✅ نسخ رقم الطلب
+  const copyOrderId = () => {
+    if (!order?.id) return;
+    Clipboard.setString(String(order.id));
+    setCopied(true);
+    toast.success('تم نسخ رقم الطلب');
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopied(false), 1500);
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -138,7 +157,22 @@ export default function OrderDetailsScreen() {
             <Ionicons name="chevron-forward" size={22} color="#111827" />
           </TouchableOpacity>
           <View style={{ alignItems: 'flex-end', flex: 1 }}>
-            <Text style={s.headerTitle}>تفاصيل الطلب #{order.id}</Text>
+            <View style={s.titleRow}>
+              {/* ✅ رقم الطلب + أيقونة النسخ داخل مربع شفاف بحواف خفيفة */}
+              <TouchableOpacity
+                style={[s.orderIdBox, copied && s.orderIdBoxCopied]}
+                onPress={copyOrderId}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                <Text style={s.orderIdText}>#{order.id}</Text>
+                <Ionicons
+                  name={copied ? 'checkmark' : 'copy-outline'}
+                  size={15}
+                  color={copied ? SUCCESS : PRIMARY}
+                />
+              </TouchableOpacity>
+              <Text style={s.headerTitle}>تفاصيل الطلب</Text>
+            </View>
             <Text style={s.headerSub}>{formatDate(order.createdAt)}</Text>
           </View>
         </View>
@@ -407,6 +441,11 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   headerTitle: {
     fontSize: 18,
     fontWeight: 'bold',
@@ -416,8 +455,30 @@ const s = StyleSheet.create({
   headerSub: {
     fontSize: 11,
     color: '#9ca3af',
-    marginTop: 2,
+    marginTop: 4,
     textAlign: 'right',
+  },
+
+  // ✅ مربع رقم الطلب (شفاف نوعاً ما + حواف خفيفة)
+  orderIdBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: PRIMARY + '0D',
+    borderWidth: 1,
+    borderColor: PRIMARY + '26',
+  },
+  orderIdBoxCopied: {
+    backgroundColor: '#10b9811A',
+    borderColor: '#10b98155',
+  },
+  orderIdText: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#111827',
   },
 
   // ── Summary Card ──
