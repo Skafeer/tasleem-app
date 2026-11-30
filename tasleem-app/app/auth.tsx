@@ -20,6 +20,11 @@ const ACCENT   = '#f5a006';
 // ── مراحل شاشة التسجيل ──────────────────────────────────────────
 type Step = 'form' | 'otp';
 
+// ── مراحل شاشة نسيت كلمة المرور ─────────────────────────────────
+type ForgotStep = 'phone' | 'otp' | 'newpass';
+
+const EMPTY_OTP = ['', '', '', '', '', ''];
+
 export default function AuthScreen() {
   const router       = useRouter();
   const queryClient  = useQueryClient();
@@ -31,10 +36,17 @@ export default function AuthScreen() {
   const [address,    setAddress]    = useState('');
   const [referralCode, setReferralCode] = useState(''); // ✅ حقل كود الإحالة
   const [showPass,   setShowPass]   = useState(false);
-  const [otpDigits,  setOtpDigits]  = useState(['', '', '', '', '', '']);
+  const [otpDigits,  setOtpDigits]  = useState([...EMPTY_OTP]);
   const [countdown,  setCountdown]  = useState(0);
   const [agreedToPolicies, setAgreedToPolicies] = useState(false);
   const [policiesModalVisible, setPoliciesModalVisible] = useState(false); // ✅ Modal السياسات
+
+  // ✅ نسيت كلمة المرور
+  const [forgotMode,      setForgotMode]      = useState(false);
+  const [forgotStep,      setForgotStep]      = useState<ForgotStep>('phone');
+  const [newPassword,     setNewPassword]     = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPass,     setShowNewPass]     = useState(false);
   
   const slideAnim = useRef(new Animated.Value(0)).current;
   const otpRefs   = useRef<(TextInput | null)[]>([]);
@@ -63,8 +75,35 @@ export default function AuthScreen() {
     setIsLogin(login);
     setStep('form');
     setPhone(''); setPassword(''); setStoreName(''); setAddress(''); setReferralCode(''); // ✅ تصفير الحقل
-    setOtpDigits(['', '', '', '', '', '']);
+    setOtpDigits([...EMPTY_OTP]);
     setAgreedToPolicies(false);
+  };
+
+  // ── فتح / إغلاق شاشة نسيت كلمة المرور ───────────────────────
+  const openForgot = () => {
+    setForgotMode(true);
+    setForgotStep('phone');
+    setOtpDigits([...EMPTY_OTP]);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPass(false);
+    setPassword('');
+  };
+
+  const closeForgot = () => {
+    setForgotMode(false);
+    setForgotStep('phone');
+    setOtpDigits([...EMPTY_OTP]);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPass(false);
+  };
+
+  // زر الرجوع داخل شاشة نسيت كلمة المرور
+  const handleForgotBack = () => {
+    if (forgotStep === 'newpass') { setForgotStep('otp'); return; }
+    if (forgotStep === 'otp')     { setForgotStep('phone'); setOtpDigits([...EMPTY_OTP]); return; }
+    closeForgot();
   };
 
   // ── إرسال OTP ────────────────────────────────────────────────
@@ -90,11 +129,54 @@ export default function AuthScreen() {
     },
     onSuccess: () => {
       toast.success('تم إعادة إرسال الرمز 📲');
-      setOtpDigits(['', '', '', '', '', '']);
+      setOtpDigits([...EMPTY_OTP]);
       startCountdown(60);
       setTimeout(() => otpRefs.current[0]?.focus(), 300);
     },
     onError: (e: any) => toast.error(e?.response?.data?.message || 'فشل إعادة الإرسال'),
+  });
+
+  // ── ✅ إرسال رمز استعادة كلمة المرور ─────────────────────────
+  const sendResetOtpMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post('/api/auth/send-otp', { phone, type: 'reset' });
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success('تم إرسال رمز التحقق على واتساب 📲');
+      setOtpDigits([...EMPTY_OTP]);
+      setForgotStep('otp');
+      setTimeout(() => otpRefs.current[0]?.focus(), 400);
+    },
+    // رسالة الخطأ تأتي من السيرفر (مثلاً: تم تجاوز الحد اليومي)
+    onError: (e: any) => toast.error(e?.response?.data?.message || 'فشل إرسال الرمز'),
+  });
+
+  // ── ✅ تغيير كلمة المرور ─────────────────────────────────────
+  const resetPasswordMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post('/api/auth/reset-password', {
+        phone,
+        otpCode: otpDigits.join(''),
+        newPassword,
+      });
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success('تم تغيير كلمة المرور بنجاح ✅');
+      closeForgot();
+      setPassword(''); // يرجع لشاشة الدخول ورقم الهاتف معبّأ
+    },
+    onError: (e: any) => {
+      toast.error(e?.response?.data?.message || 'فشل تغيير كلمة المرور');
+      // إذا الرمز خطأ أو منتهي، نرجّعه لخطوة إدخال الرمز
+      const status = e?.response?.status;
+      if (status === 400 || status === 401 || status === 410) {
+        setOtpDigits([...EMPTY_OTP]);
+        setForgotStep('otp');
+        setTimeout(() => otpRefs.current[0]?.focus(), 300);
+      }
+    },
   });
 
   // ── تسجيل الدخول ─────────────────────────────────────────────
@@ -142,7 +224,7 @@ export default function AuthScreen() {
     if (cleaned && idx < 5) otpRefs.current[idx + 1]?.focus();
 
     const fullCode = newDigits.join('');
-    if (fullCode.length === 6 && !fullCode.includes('')) {
+    if (!forgotMode && fullCode.length === 6 && !fullCode.includes('')) {
       handleVerify(fullCode);
     }
   };
@@ -159,6 +241,24 @@ export default function AuthScreen() {
     if (otpCode.length < 6) { toast.warning('أدخل رمز التحقق كاملاً'); return; }
     // ✅ تمرير كود الإحالة مع البيانات
     registerMutation.mutate({ phone, password, storeName, address, otpCode, referralCode });
+  };
+
+  // ── ✅ خطوات نسيت كلمة المرور ────────────────────────────────
+  const handleForgotSendOtp = () => {
+    if (!phone.trim()) { toast.warning('يرجى إدخال رقم الهاتف'); return; }
+    if (!validatePhone(phone)) { toast.warning('رقم الهاتف يجب أن يبدأ بـ07 ويتكون من 11 رقم'); return; }
+    sendResetOtpMutation.mutate();
+  };
+
+  const handleForgotOtpContinue = () => {
+    if (otpDigits.join('').length < 6) { toast.warning('أدخل رمز التحقق كاملاً'); return; }
+    setForgotStep('newpass');
+  };
+
+  const handleResetPassword = () => {
+    if (!newPassword.trim()) { toast.warning('يرجى إدخال كلمة المرور الجديدة'); return; }
+    if (newPassword !== confirmPassword) { toast.warning('كلمتا المرور غير متطابقتين'); return; }
+    resetPasswordMutation.mutate();
   };
 
   // ── زر الإرسال الرئيسي ───────────────────────────────────────
@@ -216,6 +316,189 @@ export default function AuthScreen() {
 
             <View style={s.card}>
 
+              {forgotMode ? (
+                /* ═══════════════════════════════════════════
+                   ✅ شاشة نسيت كلمة المرور
+                   ═══════════════════════════════════════════ */
+                <View>
+                  {/* زر الرجوع */}
+                  <TouchableOpacity style={s.forgotBackBtn} onPress={handleForgotBack} activeOpacity={0.8}>
+                    <Ionicons name="arrow-back-outline" size={18} color={PRIMARY} />
+                    <Text style={s.forgotBackText}>
+                      {forgotStep === 'phone' ? 'العودة لتسجيل الدخول' : 'رجوع'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* ── الخطوة 1: رقم الهاتف ── */}
+                  {forgotStep === 'phone' && (
+                    <View style={s.forgotBody}>
+                      <View style={s.forgotIconWrap}>
+                        <Ionicons name="key-outline" size={34} color={PRIMARY} />
+                      </View>
+                      <Text style={s.otpTitle}>نسيت كلمة المرور؟</Text>
+                      <Text style={s.otpSub}>
+                        أدخل رقم هاتفك المسجّل وسنرسل لك{'\n'}رمز تحقق على واتساب
+                      </Text>
+
+                      <View style={[s.fieldWrap, { alignSelf: 'stretch' }]}>
+                        <Ionicons name="call-outline" size={19} color="#9ca3af" style={s.fieldIcon} />
+                        <TextInput
+                          style={s.fieldInput}
+                          placeholder="رقم الهاتف - 07xxxxxxxxx"
+                          value={phone}
+                          onChangeText={t => setPhone(formatPhone(t))}
+                          keyboardType="phone-pad"
+                          textAlign="right"
+                          placeholderTextColor="#9ca3af"
+                          maxLength={11}
+                        />
+                      </View>
+
+                      {phone.length > 0 && !validatePhone(phone) && (
+                        <Text style={[s.phoneHint, { alignSelf: 'stretch', marginTop: 8, marginBottom: 0 }]}>
+                          يجب أن يبدأ رقم الهاتف بـ07 ويتكون من 11 رقم
+                        </Text>
+                      )}
+
+                      <View style={s.forgotNote}>
+                        <Ionicons name="information-circle-outline" size={16} color="#92400e" />
+                        <Text style={s.forgotNoteText}>يمكنك طلب رمز تحقق واحد فقط كل يوم</Text>
+                      </View>
+
+                      <TouchableOpacity
+                        style={[s.submitBtn, { alignSelf: 'stretch' }, sendResetOtpMutation.isPending && { opacity: 0.7 }]}
+                        onPress={handleForgotSendOtp}
+                        disabled={sendResetOtpMutation.isPending}
+                        activeOpacity={0.85}>
+                        <LinearGradient colors={[PRIMARY, PRIMARY2]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={s.submitGrad}>
+                          {sendResetOtpMutation.isPending
+                            ? <ActivityIndicator color="#fff" />
+                            : <>
+                                <Ionicons name="send-outline" size={20} color="#fff" />
+                                <Text style={s.submitText}>إرسال رمز التحقق</Text>
+                              </>
+                          }
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {/* ── الخطوة 2: إدخال الرمز ── */}
+                  {forgotStep === 'otp' && (
+                    <View style={s.otpContainer}>
+                      <View style={s.otpIconWrap}>
+                        <Ionicons name="logo-whatsapp" size={36} color="#25D366" />
+                      </View>
+                      <Text style={s.otpTitle}>أدخل رمز التحقق</Text>
+                      <Text style={s.otpSub}>
+                        أرسلنا رمز تحقق مكون من 6 أرقام{'\n'}إلى واتساب على الرقم{'\n'}
+                        <Text style={s.otpPhone}>{phone}</Text>
+                      </Text>
+
+                      <View style={s.otpBoxes}>
+                        {otpDigits.map((d, i) => (
+                          <TextInput
+                            key={i}
+                            ref={r => { otpRefs.current[i] = r; }}
+                            style={[s.otpBox, d && s.otpBoxFilled]}
+                            value={d}
+                            onChangeText={v => handleOtpChange(v, i)}
+                            onKeyPress={e => handleOtpKeyPress(e, i)}
+                            keyboardType="number-pad"
+                            maxLength={6}
+                            textAlign="center"
+                            selectTextOnFocus
+                          />
+                        ))}
+                      </View>
+
+                      <TouchableOpacity
+                        style={[s.submitBtn, { alignSelf: 'stretch', marginBottom: 0 }]}
+                        onPress={handleForgotOtpContinue}
+                        activeOpacity={0.85}>
+                        <LinearGradient colors={[PRIMARY, PRIMARY2]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={s.submitGrad}>
+                          <Ionicons name="arrow-forward-circle-outline" size={20} color="#fff" />
+                          <Text style={s.submitText}>متابعة</Text>
+                        </LinearGradient>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={s.backRow}
+                        onPress={() => { setForgotStep('phone'); setOtpDigits([...EMPTY_OTP]); }}>
+                        <Ionicons name="create-outline" size={16} color="#9ca3af" />
+                        <Text style={s.backText}>تعديل رقم الهاتف</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {/* ── الخطوة 3: كلمة المرور الجديدة ── */}
+                  {forgotStep === 'newpass' && (
+                    <View style={s.forgotBody}>
+                      <View style={s.forgotIconWrap}>
+                        <Ionicons name="lock-closed-outline" size={34} color={PRIMARY} />
+                      </View>
+                      <Text style={s.otpTitle}>كلمة مرور جديدة</Text>
+                      <Text style={s.otpSub}>
+                        اختر كلمة مرور جديدة لحسابك{'\n'}
+                        <Text style={s.otpPhone}>{phone}</Text>
+                      </Text>
+
+                      <View style={[s.fields, { alignSelf: 'stretch', marginBottom: 22 }]}>
+                        <View style={s.fieldWrap}>
+                          <TouchableOpacity onPress={() => setShowNewPass(!showNewPass)}>
+                            <Ionicons name={showNewPass ? 'eye-outline' : 'eye-off-outline'} size={19} color="#9ca3af" style={s.fieldIcon} />
+                          </TouchableOpacity>
+                          <TextInput
+                            style={s.fieldInput}
+                            placeholder="كلمة المرور الجديدة"
+                            value={newPassword}
+                            onChangeText={setNewPassword}
+                            secureTextEntry={!showNewPass}
+                            textAlign="right"
+                            placeholderTextColor="#9ca3af"
+                          />
+                        </View>
+
+                        <View style={s.fieldWrap}>
+                          <Ionicons name="shield-checkmark-outline" size={19} color="#9ca3af" style={s.fieldIcon} />
+                          <TextInput
+                            style={s.fieldInput}
+                            placeholder="تأكيد كلمة المرور"
+                            value={confirmPassword}
+                            onChangeText={setConfirmPassword}
+                            secureTextEntry={!showNewPass}
+                            textAlign="right"
+                            placeholderTextColor="#9ca3af"
+                          />
+                        </View>
+
+                        {confirmPassword.length > 0 && newPassword !== confirmPassword && (
+                          <Text style={[s.phoneHint, { marginTop: -4, marginBottom: 0 }]}>
+                            كلمتا المرور غير متطابقتين
+                          </Text>
+                        )}
+                      </View>
+
+                      <TouchableOpacity
+                        style={[s.submitBtn, { alignSelf: 'stretch', marginBottom: 0 }, resetPasswordMutation.isPending && { opacity: 0.7 }]}
+                        onPress={handleResetPassword}
+                        disabled={resetPasswordMutation.isPending}
+                        activeOpacity={0.85}>
+                        <LinearGradient colors={[PRIMARY, PRIMARY2]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={s.submitGrad}>
+                          {resetPasswordMutation.isPending
+                            ? <ActivityIndicator color="#fff" />
+                            : <>
+                                <Ionicons name="checkmark-circle-outline" size={20} color="#fff" />
+                                <Text style={s.submitText}>تغيير كلمة المرور</Text>
+                              </>
+                          }
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <>
               {/* ── تبويبات ── */}
               <View style={s.tabsWrap}>
                 <Animated.View style={[s.tabIndicator, { left: indicatorLeft }]} />
@@ -325,6 +608,17 @@ export default function AuthScreen() {
                       />
                     </View>
 
+                    {/* ✅ رابط نسيت كلمة المرور (في تسجيل الدخول فقط) */}
+                    {isLogin && (
+                      <TouchableOpacity
+                        style={s.forgotLink}
+                        onPress={openForgot}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <Text style={s.forgotLinkText}>نسيت كلمة المرور؟</Text>
+                      </TouchableOpacity>
+                    )}
+
                     {!isLogin && (
                       <>
                         <View style={s.fieldWrap}>
@@ -427,6 +721,8 @@ export default function AuthScreen() {
                     <Text style={s.switchText}>{isLogin ? 'ليس لديك حساب؟' : 'لديك حساب بالفعل؟'}</Text>
                     <Text style={s.switchAccent}>{isLogin ? 'إنشاء حساب جديد' : 'تسجيل الدخول'}</Text>
                   </TouchableOpacity>
+                </>
+              )}
                 </>
               )}
 
@@ -577,6 +873,43 @@ const s = StyleSheet.create({
   fieldIcon: { width: 28, textAlign: 'center' },
   fieldInput:{ flex: 1, fontSize: 15, color: '#111827' },
   phoneHint: { fontSize: 12, color: '#ef4444', marginTop: -10, marginBottom: 10, textAlign: 'right', paddingHorizontal: 8 },
+
+  // ✅ رابط نسيت كلمة المرور
+  forgotLink:     { alignSelf: 'flex-end', marginTop: -4 },
+  forgotLinkText: { fontSize: 13, color: PRIMARY, fontWeight: '700' },
+
+  // ✅ شاشة نسيت كلمة المرور
+  forgotBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: PRIMARY + '0D',
+    borderWidth: 1,
+    borderColor: PRIMARY + '26',
+    marginBottom: 20,
+  },
+  forgotBackText: { fontSize: 12, color: PRIMARY, fontWeight: '700' },
+  forgotBody:     { alignItems: 'center', paddingVertical: 4 },
+  forgotIconWrap: { width: 72, height: 72, borderRadius: 24, backgroundColor: PRIMARY + '12', justifyContent: 'center', alignItems: 'center', marginBottom: 16 },
+  forgotNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'stretch',
+    backgroundColor: '#fffbeb',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 14,
+    marginBottom: 22,
+  },
+  forgotNoteText: { flex: 1, fontSize: 12, color: '#92400e', textAlign: 'right', fontWeight: '600' },
 
   // أنماط الموافقة على السياسات
   checkboxRow: {
