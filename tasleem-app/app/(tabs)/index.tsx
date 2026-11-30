@@ -427,28 +427,39 @@ export default function HomeScreen() {
         
         {/* Header */}
         <View style={s.header}>
-          <TouchableOpacity onPress={() => router.push('/cart')} style={s.cartBtn}>
-            <Ionicons name="cart-outline" size={22} color={PRIMARY} />
-            {cartCount > 0 && (
-              <View style={s.cartBadge}>
-                <Text style={s.cartBadgeText}>{cartCount > 99 ? '99+' : cartCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
+          <View style={s.headerSide}>
+            <TouchableOpacity onPress={() => router.push('/cart')} style={s.cartBtn}>
+              <Ionicons name="cart-outline" size={22} color={PRIMARY} />
+              {cartCount > 0 && (
+                <View style={s.cartBadge}>
+                  <Text style={s.cartBadgeText}>{cartCount > 99 ? '99+' : cartCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
 
           <View style={s.headerCenter}>
             <Image source={require('../../assets/logo.png')} style={s.headerLogo} resizeMode="contain" />
-            <Text style={s.welcomeText}>مرحباً {user?.storeName || 'تاجر'} 👋</Text>
+            <Text style={s.welcomeText} numberOfLines={1}>مرحباً {user?.storeName || 'تاجر'} 👋</Text>
           </View>
 
-          <TouchableOpacity onPress={() => router.push('/notification')} style={s.notifBtn}>
-            <Ionicons name="notifications-outline" size={22} color={PRIMARY} />
-            {unreadCount > 0 && (
-              <View style={s.notifBadge}>
-                <Text style={s.notifBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
+          <View style={[s.headerSide, s.headerSideEnd]}>
+            <TouchableOpacity
+              onPress={() => router.push('/settings/store-settings')}
+              style={s.websiteBtn}>
+              <Ionicons name="browsers-outline" size={18} color={PRIMARY} />
+              <Text style={s.websiteBtnText}>موقعك</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity onPress={() => router.push('/notification')} style={s.notifBtn}>
+              <Ionicons name="notifications-outline" size={22} color={PRIMARY} />
+              {unreadCount > 0 && (
+                <View style={s.notifBadge}>
+                  <Text style={s.notifBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Search Bar */}
@@ -656,7 +667,27 @@ const s = StyleSheet.create({
     paddingVertical: 10,
     backgroundColor: '#fff',
   },
-  headerCenter: { alignItems: 'center' },
+  headerCenter: { alignItems: 'center', flexShrink: 1, paddingHorizontal: 6 },
+  headerSide: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    gap: 8,
+  },
+  headerSideEnd: { justifyContent: 'flex-end' },
+  websiteBtn: {
+    height: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: '#f0f9fa',
+    borderWidth: 1.5,
+    borderColor: '#d4eef3',
+  },
+  websiteBtnText: { fontSize: 12, fontWeight: '700', color: PRIMARY },
   headerLogo: { width: 90, height: 32 },
   welcomeText: { fontSize: 11, color: '#64748b', marginTop: 2 },
   cartBtn: {
