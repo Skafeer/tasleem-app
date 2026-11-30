@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, ActivityIndicator, KeyboardAvoidingView, Platform,
-  Alert, Clipboard, Image, RefreshControl,
+  Alert, Clipboard, Image, RefreshControl, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -69,6 +69,7 @@ const ChatBubble = ({ item, nextItem, onLongPress, index }: any) => {
 
 export default function SupportTab() {
   const qc = useQueryClient();
+  const { height: SCREEN_HEIGHT } = useWindowDimensions(); // ✅ جلب ارتفاع الشاشة
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [reply, setReply] = useState('');
   const [search, setSearch] = useState('');
@@ -105,7 +106,6 @@ export default function SupportTab() {
   // عند اختيار مستخدم، التمرير إلى أحدث رسالة (نهاية المحادثة)
   useEffect(() => {
     if (selectedUser && flatListRef.current) {
-      // ننتظر قليلاً حتى يتم تحميل البيانات
       setTimeout(() => {
         flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
       }, 200);
@@ -125,7 +125,6 @@ export default function SupportTab() {
     onSuccess: () => {
       setReply('');
       qc.invalidateQueries({ queryKey: ['admin-support'] });
-      // التمرير إلى أسفل بعد إرسال الرد
       setTimeout(() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true }), 100);
     },
     onError: () => toast.error('فشل إرسال الرد'),
@@ -332,12 +331,12 @@ export default function SupportTab() {
   }
 
   // ── نافذة المحادثة (RTL صحيح) ──
-  // يتم عكس المصفوفة لعرض الأحدث أولاً (بسبب inverted)
   const msgs = [...(selectedUser.messages || [])].reverse();
 
   return (
-    <SafeAreaView style={s.container} edges={['bottom']}>
-      {/* هيدر المحادثة */}
+    // ✅ التعديل هنا: إعطاء ارتفاع ثابت للشاشة (SCREEN_HEIGHT - 80) لضمان ثبات الهيدر ومنع تمرير الصفحة الخارجية
+    <SafeAreaView style={[s.container, { height: SCREEN_HEIGHT - 80 }]} edges={['bottom']}>
+      {/* هيدر المحادثة - سيكون ثابتاً الآن */}
       <View style={s.chatHeader}>
         <TouchableOpacity style={s.backBtn} onPress={() => setSelectedUser(null)}>
           <Ionicons name="chevron-back" size={22} color="#111827" />
@@ -385,7 +384,7 @@ export default function SupportTab() {
           )}
         />
 
-        {/* شريط الإدخال - RTL صحيح */}
+        {/* شريط الإدخال */}
         <View style={s.inputRow}>
           <TouchableOpacity
             style={[s.sendBtn, (!reply.trim() || sendReply.isPending) && s.sendBtnOff]}
@@ -551,7 +550,7 @@ const s = StyleSheet.create({
     transform: [{ scaleY: -1 }],
   },
 
-  // فقاعات المحادثة - RTL صحيح
+  // فقاعات المحادثة
   messageRow: { flexDirection: 'row', marginBottom: 3, alignItems: 'flex-end', gap: 6 },
   messageRowAdmin: { justifyContent: 'flex-start' },
   messageRowUser: { justifyContent: 'flex-end' },
@@ -568,9 +567,8 @@ const s = StyleSheet.create({
 
   bubbleWrap: { maxWidth: '78%' },
   bubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, gap: 3 },
-  // ✅ ألوان جديدة: رسائل الأدمن باللون الأساسي، رسائل المستخدم باللون الأبيض
   bubbleAdmin: {
-    backgroundColor: PRIMARY,  // #0c6679
+    backgroundColor: PRIMARY,
     borderBottomLeftRadius: 4,
     shadowColor: '#000',
     shadowOpacity: 0.04,
