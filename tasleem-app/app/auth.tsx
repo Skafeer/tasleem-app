@@ -139,7 +139,10 @@ export default function AuthScreen() {
   // ── ✅ إرسال رمز استعادة كلمة المرور ─────────────────────────
   const sendResetOtpMutation = useMutation({
     mutationFn: async () => {
-      const res = await api.post('/api/auth/send-otp', { phone, type: 'reset' });
+      const res = await api.post('/api/auth/send-otp', {
+  phone,
+  type: 'forgot_password'
+});
       return res.data;
     },
     onSuccess: () => {
